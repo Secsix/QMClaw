@@ -13,6 +13,15 @@ interface Props {
   error: string | null;
   /** 部分端点失败（页面仍可用），提示但不遮蔽状态。 */
   partialErrors?: string[];
+  /** CZ 图的第二只比特（与 selectedQubit 组成一对）。 */
+  secondQubit?: string;
+  onSelectSecondQubit?: (name: string) => void;
+  /** 演示用的耦合器名。 */
+  coupler?: string;
+  onChangeCoupler?: (name: string) => void;
+  /** 启动「单比特 → CZ」演示。 */
+  onStartDemo?: () => void;
+  demoRunning?: boolean;
 }
 
 /**
@@ -30,6 +39,12 @@ export default function ControlHeader({
   lastUpdated,
   error,
   partialErrors = [],
+  secondQubit,
+  onSelectSecondQubit,
+  coupler,
+  onChangeCoupler,
+  onStartDemo,
+  demoRunning = false,
 }: Props) {
   const state = error ? "error" : status === "running" ? "running" : "idle";
   const stateColor =
@@ -87,6 +102,50 @@ export default function ControlHeader({
               ))}
             </select>
           </label>
+        ) : null}
+
+        {qubits.length > 1 && secondQubit !== undefined ? (
+          <label className="qm-field">
+            <span className="qm-field-label">Pair</span>
+            <select
+              className="qm-select"
+              value={secondQubit}
+              onChange={(e) => onSelectSecondQubit?.(e.target.value)}
+            >
+              {qubits
+                .filter((q) => q !== selectedQubit)
+                .map((q) => (
+                  <option key={q} value={q}>
+                    {q}
+                  </option>
+                ))}
+            </select>
+          </label>
+        ) : null}
+
+        {coupler !== undefined ? (
+          <label className="qm-field">
+            <span className="qm-field-label">Coupler</span>
+            <input
+              className="qm-select qm-input"
+              value={coupler}
+              size={4}
+              onChange={(e) => onChangeCoupler?.(e.target.value)}
+            />
+          </label>
+        ) : null}
+
+        {onStartDemo ? (
+          <button
+            type="button"
+            className="qm-btn"
+            data-active={demoRunning ? "true" : undefined}
+            onClick={onStartDemo}
+            disabled={demoRunning}
+            title="跑一遍单比特六态 → 双比特 CZ 全流程（模拟后端，不打真机）"
+          >
+            {demoRunning ? "演示中…" : "演示：单比特→CZ"}
+          </button>
         ) : null}
 
         <button type="button" className="qm-btn" onClick={onRefresh} title="立即刷新">

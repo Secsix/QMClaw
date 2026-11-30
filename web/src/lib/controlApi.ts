@@ -338,6 +338,89 @@ export interface ScopesResponse {
   scopes?: ScopeSummary[];
 }
 
+// ── 双比特（pair）状态 ─────────────────────────────────────────────────────
+
+/** pair 状态表与单比特表同形（states / descriptions / next_action / evidence_sources）。 */
+export type PairStateTable = QubitStateTable;
+
+export interface PairPrerequisite {
+  required_state?: string;
+  required_state_index?: number;
+  satisfied?: boolean;
+  reason?: string;
+  shortfall?: string[];
+  per_qubit?: Array<{ qubit: string; state?: string; state_index?: number; ok?: boolean }>;
+}
+
+/** pair 状态（`/api/quantum/qubit/pair/state` 的返回）。 */
+export interface PairState {
+  success?: boolean;
+  state?: string;
+  description?: string;
+  next_action?: string;
+  prerequisites?: PairPrerequisite;
+  qubit_states?: Array<{ qubit: string; state?: string; description?: string }>;
+  evidence?: Record<string, unknown>;
+  drill_evidence?: DrillEvidence;
+  edges?: StateMachineEdge[];
+  execution?: Record<string, unknown>;
+  error?: string;
+}
+
+// ── 控制台演示（单比特 → CZ）──────────────────────────────────────────────
+
+export interface DemoStage {
+  index?: number;
+  scope?: "qubit" | "pair";
+  title?: string;
+  qubits?: string[];
+  coupler?: string;
+  probe?: string | null;
+  evidence_key?: string | null;
+  target_state?: string;
+  status?: "pending" | "running" | "done" | "failed" | "skipped";
+  evidence?: Record<string, unknown>;
+  evidence_source?: string;
+  notes?: string[];
+  error?: string;
+  workflow_id?: string | null;
+  run_status?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface DemoJob {
+  job_id: string;
+  status?: "running" | "completed" | "completed_with_errors";
+  created_at?: string;
+  updated_at?: string;
+  params?: {
+    qubits?: string[];
+    coupler?: string;
+    mode?: string;
+    stages?: string;
+    ttl_s?: number;
+  };
+  plan_labels?: string[];
+  stages?: DemoStage[];
+  failed_stages?: number;
+  states?: {
+    qubits?: Record<string, { state?: string; ok?: boolean; error?: string }>;
+    pair?: { state?: string; ok?: boolean; prerequisites?: PairPrerequisite; error?: string };
+  };
+  report_path?: string | null;
+}
+
+export interface DemoScenarioStart {
+  success?: boolean;
+  job_id?: string;
+  status?: string;
+  stages?: number;
+  params?: Record<string, unknown>;
+  plan_labels?: string[];
+  error?: string;
+}
+
 // ── 端点 ────────────────────────────────────────────────────────────────────
 
 export const controlApi = {
@@ -432,4 +515,40 @@ export const controlApi = {
     if (path.startsWith("/")) return `${CONTROL_API_BASE}${path}`;
     return `${CONTROL_API_BASE}/plots/${path}`;
   },
+
+  // ── 双比特（pair）───────────────────────────────────────────────────────
+
+  /** 双比特状态表（pair 六态：pair_ready → … → gate_verified）。 */
+  pairStateTable: () =>
+    getJson<PairStateTable>("/api/quantum/qubit/pair/state-table"),
+
+  /** 双比特当前状态 + 前置条件 + 证据。 */
+  pairState: (qubits: string[]) =>
+    postJson<PairState>("/api/quantum/qubit/pair/state", { qubits }),
+
+  /** 双比特下一步动作建议（state machine 的路由）。 */
+  pairRoute: (qubits: string[]) =>
+    postJson<{ success?: boolean; route?: Record<string, unknown>; error?: string }>(
+      "/api/quantum/qubit/pair/route",
+      { qubits }
+    ),
+
+  // ── 控制台演示（单比特 → CZ）───────────────────────────────────────────
+
+  /** 起一个演示作业（后台跑，立刻返回 job_id）。 */
+  demoScenario: (payload: {
+    qubits?: string[];
+    qubit?: string;
+    coupler?: string;
+    mode?: "run" | "script";
+    stages?: "all" | "single" | "cz";
+  }) => postJson<DemoScenarioStart>("/api/quantum/demo/scenario", payload),
+
+  /** 读演示作业进度（不传 job_id 就取最近一个）。 */
+  demoScenarioStatus: (jobId?: string) =>
+    getJson<{ success?: boolean; job?: DemoJob | null; jobs?: unknown[]; error?: string }>(
+      jobId
+        ? `/api/quantum/demo/scenario/status?job_id=${encodeURIComponent(jobId)}`
+        : "/api/quantum/demo/scenario/status"
+    ),
 };

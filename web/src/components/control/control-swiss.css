@@ -936,3 +936,234 @@ html[data-qm-theme="light"] .qm-control-root {
     display: none;
   }
 }
+
+/* ── 13. 双比特 CZ 状态链 + 演示进度 ─────────────────────────────────── */
+
+/* 单比特图是 SVG 画的；pair 这条链是单向的，用一排节点 + 箭头表示。 */
+.qm-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.qm-pair-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--qm-border);
+}
+
+.qm-pair-name {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text);
+}
+
+.qm-pair-current {
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-dim);
+}
+
+.qm-pair-current[data-tone="ok"] {
+  color: var(--qm-ok);
+}
+
+.qm-pair-chain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qm-pair-node {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-pair-node[data-state="done"] {
+  border-color: var(--qm-border-strong);
+  color: var(--qm-text-dim);
+}
+
+.qm-pair-node[data-state="active"] {
+  border-color: var(--qm-accent);
+  background: var(--qm-accent-soft);
+  color: var(--qm-text);
+}
+
+.qm-pair-node-idx {
+  font-family: var(--qm-mono);
+  color: var(--qm-text-mute);
+}
+
+.qm-pair-node-label {
+  font-weight: 600;
+}
+
+.qm-pair-node-code {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-pair-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+}
+
+.qm-pair-meta-row {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 0.5rem;
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-pair-meta-row dt {
+  color: var(--qm-text-mute);
+}
+
+.qm-pair-meta-row dd {
+  margin: 0;
+  color: var(--qm-text-dim);
+}
+
+.qm-pair-ok {
+  color: var(--qm-ok);
+}
+
+.qm-pair-warn {
+  color: var(--qm-warn);
+}
+
+.qm-pair-error {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  border-left: 2px solid var(--qm-err);
+  background: var(--qm-err-soft);
+  color: var(--qm-err);
+  font-size: var(--qm-fs-meta);
+}
+
+/* 演示进度：把 17 个阶段和证据来源摊开给观众看。 */
+.qm-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--qm-border);
+}
+
+.qm-demo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-dim);
+}
+
+.qm-demo-status {
+  font-weight: 600;
+  color: var(--qm-text);
+}
+
+.qm-demo-status[data-status="running"] {
+  color: var(--qm-accent);
+}
+
+.qm-demo-status[data-status="completed"] {
+  color: var(--qm-ok);
+}
+
+.qm-demo-status[data-status="completed_with_errors"],
+.qm-demo-status[data-status="failed"] {
+  color: var(--qm-err);
+}
+
+.qm-demo-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qm-demo-stage {
+  display: grid;
+  grid-template-columns: 1.6rem minmax(0, 1fr) 3.4rem 4.2rem;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.35rem;
+  border-bottom: 1px solid var(--qm-border);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+
+.qm-demo-stage[data-status="running"] {
+  color: var(--qm-accent);
+}
+
+.qm-demo-stage[data-status="failed"] {
+  color: var(--qm-err);
+}
+
+.qm-demo-stage-src {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-stage-src[data-src="sim"] {
+  border-color: var(--qm-warn);
+  color: var(--qm-warn);
+}
+
+.qm-demo-stage-src[data-src="script"] {
+  border-color: var(--qm-border-strong);
+}
+
+.qm-demo-final {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: var(--qm-fs-micro);
+}
+
+.qm-demo-final-chip {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-final-chip[data-ok="true"] {
+  border-color: var(--qm-ok);
+  color: var(--qm-ok);
+}

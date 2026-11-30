@@ -880,6 +880,10 @@ class QuantumService(BaseService):
             return self._handle_qiskit_experiments()
         elif path == "/qiskit/health":
             return self._handle_qiskit_health()
+        elif path == "/demo/scenario":
+            return self._handle_demo_scenario(data)
+        elif path == "/demo/scenario/status":
+            return self._handle_demo_scenario_status(data)
         else:
             raise ValueError(f"Unknown path: {path}")
 
@@ -2800,6 +2804,58 @@ class QuantumService(BaseService):
         _log(f"[QISKIT] health: available={status.get('available')} "
              f"execution={status.get('execution')}")
         return self._json_safe(status)
+
+    # ── 控制台演示剧本（单比特 → CZ）────────────────────────────────────
+    #
+    # 目的：让 /control 控制台一键把「状态转移 → QWF 流程 → CZ 门」整条演示出来，
+    # 不用人手动一条条敲命令。剧本定义在 services/common/demo_scenario.py，
+    # 编排器在 services/quantum_service/demo_runner.py。
+    #
+    # 红线：这条路径只写「演练证据」通道；CZ 指标一律 source=sim，
+    # 脚本口径一律 source=script/demo，**不冒充台账实测**。
+
+    def _handle_demo_scenario(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /demo/scenario — 起一个演示作业（后台线程跑）。
+
+        请求：``{"qubit": "q0", "qubits": ["q0", "q1"], "coupler": "c2",
+                 "mode": "run" | "script", "stages": "all" | "single" | "cz"}``
+        返回：``{"success": true, "job_id": ..., "stages": 17, ...}``
+        """
+        from services.quantum_service import demo_runner
+
+        try:
+            result = demo_runner.start_job(self, data or {})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[DEMO] 起作业失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"演示作业起不来：{exc}")}
+
+        if not result.get("success"):
+            return {"success": False, **error_envelope("validation_error", result.get("error") or "演示参数不合法")}
+        _log(f"[DEMO] 作业 {result.get('job_id')} 已启动：{result.get('stages')} 个阶段")
+        return self._json_safe(result)
+
+    def _handle_demo_scenario_status(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /demo/scenario/status — 取演示作业进度。
+
+        请求：``{"job_id": "demo_..."}``（缺省取最近一个作业）。
+        """
+        from services.quantum_service import demo_runner
+
+        job_id = str((data or {}).get("job_id") or "").strip()
+        try:
+            if job_id:
+                job = demo_runner.get_job(job_id)
+                if not job:
+                    return {"success": False, **error_envelope("not_found", f"作业不存在：{job_id}")}
+                return self._json_safe({"success": True, "job": job})
+            jobs = demo_runner.list_jobs(limit=1)
+            if not jobs:
+                return {"success": True, "job": None, "jobs": []}
+            job = demo_runner.get_job(jobs[0]["job_id"]) if jobs[0].get("job_id") else None
+            return self._json_safe({"success": True, "job": job, "jobs": jobs})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[DEMO] 读作业状态失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"读作业状态失败：{exc}")}
 
     def _handle_backends(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """GET/POST /backends —— 实验后端状态与运行期偏好。

@@ -358,6 +358,26 @@ export function createServiceProxy() {
     res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
   });
 
+  // 控制台演示剧本（单比特 → CZ）：起作业 + 读进度。
+  // 剧本定义在 services/common/demo_scenario.py，编排器在 services/quantum_service/demo_runner.py。
+  // 这条路径只写「演练证据」通道，CZ 指标 source=sim，不冒充台账实测。
+  proxy.post('/quantum/demo/scenario', async (req, res) => {
+    const result = await proxyToService('quantum', '/demo/scenario', 'POST', req.body ?? {});
+    res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
+  });
+
+  proxy.get('/quantum/demo/scenario/status', async (req, res) => {
+    const result = await proxyToService(
+      'quantum',
+      '/demo/scenario/status',
+      'GET',
+      undefined,
+      undefined,
+      req.query as Record<string, unknown>
+    );
+    res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
+  });
+
   // 模板库（BACKLOG O4 / 设计稿 §9）：出厂模板在 config/state_machine.json，
   // 实测成功率与晋退状态在 data/state_ledger/templates.json。这些端点是运维/前端用的，
   // 执行链路里 state_route 节点直接打 :3003，不经这里。

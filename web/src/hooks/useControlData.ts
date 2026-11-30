@@ -4,8 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   controlApi,
-  QuantumJob,
+  DemoJob,
   LegacyJob,
+  PairState,
+  PairStateTable,
+  QuantumJob,
   QubitState,
   QubitStateTable,
   ScopeSummary,
@@ -19,11 +22,17 @@ const POLL_MS = 3000;
 
 /**
  * scopes 端点拿不到时的兜底（老后端 / 服务没重启）。
- * 只留单比特一张图：多出来那几张在后端还没表态前不该凭空画。
+ * 兜底只留单比特一张图：pair 图要两比特 + 耦合器，
+ * 后端没表态前不凭空画（演示按钮仍可用，它自己会报错）。
  */
 const FALLBACK_SCOPES: ScopeSummary[] = [
   { scope: "qubit", label: "单比特六态", enabled: true, reason: "scopes 端点不可用，按旧行为只显示单比特", source: "structure" },
+  { scope: "pair", label: "双比特 CZ", enabled: true, reason: "scopes 端点不可用，按结构表兜底显示 CZ 图", source: "structure" },
 ];
+
+/** 演示默认耦合器（真机上的耦合器名）。 */
+const DEFAULT_COUPLER = "c2";
+
 
 export interface ControlData {
   stateTable: QubitStateTable | null;
@@ -37,6 +46,26 @@ export interface ControlData {
   selectedQubit: string;
   setSelectedQubit: (name: string) => void;
   qubitState: QubitState | null;
+  /** CZ 图的第二只比特（与 selectedQubit 组成一对）。 */
+  secondQubit: string;
+  setSecondQubit: (name: string) => void;
+  /** 演示用的耦合器名。 */
+  coupler: string;
+  setCoupler: (name: string) => void;
+  /** pair scope 下当前这对的实际状态。 */
+  pairState: PairState | null;
+  /** pair scope 的状态表（与单比特表同形）。 */
+  pairStateTable: PairStateTable | null;
+  /** 最近一次演示作业（running 时前端自己轮询）。 */
+  demoJob: DemoJob | null;
+  demoError: string | null;
+  /** 启动一次「单比特 → CZ」演示。 */
+  startDemo: (options?: {
+    qubits?: string[];
+    coupler?: string;
+    mode?: "run" | "script";
+    stages?: "all" | "single" | "cz";
+  }) => Promise<void>;
   quantumJobs: QuantumJob[];
   legacyJobs: LegacyJob[];
   runs: WorkflowRun[];
@@ -58,6 +87,12 @@ export function useControlData(): ControlData {
   const [qubits, setQubits] = useState<string[]>([]);
   const [selectedQubit, setSelectedQubit] = useState<string>("");
   const [qubitState, setQubitState] = useState<QubitState | null>(null);
+  const [secondQubit, setSecondQubit] = useState<string>("q1");
+  const [coupler, setCoupler] = useState<string>(DEFAULT_COUPLER);
+  const [pairState, setPairState] = useState<PairState | null>(null);
+  const [pairStateTable, setPairStateTable] = useState<PairStateTable | null>(null);
+  const [demoJob, setDemoJob] = useState<DemoJob | null>(null);
+  const [demoError, setDemoError] = useState<string | null>(null);
   const [quantumJobs, setQuantumJobs] = useState<QuantumJob[]>([]);
   const [legacyJobs, setLegacyJobs] = useState<LegacyJob[]>([]);
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
@@ -83,7 +118,11 @@ export function useControlData(): ControlData {
       // 用 allSettled：单个端点挂掉（例：后端 python 服务没重启导致 state-table 502）
       // 不应该把整页数据清空，只有"全部失败"才算致命错误。
       const results = await Promise.allSettled([
-        controlApi.stateTable(currentScope),
+        // pair scope 走它自己的状态表端点（/qubit/state-table?scope=pair 依赖
+        // 芯片能力档案，档案没启用 pair 时会报 scope_disabled）。
+        currentScope === "pair"
+          ? controlApi.pairStateTable()
+          : controlApi.stateTable(currentScope),
         controlApi.qubits(),
         controlApi.quantumJobs(),
         controlApi.legacyJobs(),
@@ -116,6 +155,7 @@ export function useControlData(): ControlData {
           : fallback;
 
       const table = ok<QubitStateTable | null>(0, null);
+      if (currentScope === "pair") setPairStateTable(table);
       const qubitList = ok<{ qubits?: string[] }>(1, { qubits: [] });
       const qJobs = ok<{ jobs?: QuantumJob[] }>(2, { jobs: [] });
       const lJobs = ok<LegacyJob[]>(3, []);
@@ -173,6 +213,91 @@ export function useControlData(): ControlData {
       clearInterval(timer);
     };
   }, [selectedQubit, currentScope]);
+
+  // 双比特状态：只有看 pair 图时才有意义，别的 scope 不拉。
+  useEffect(() => {
+    if (currentScope !== "pair") {
+      setPairState(null);
+      return;
+    }
+    const a = selectedQubit;
+    const b = secondQubit;
+    if (!a || !b || a === b) {
+      setPairState(null);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const st = await controlApi.pairState([a, b]);
+        if (!cancelled) setPairState(st);
+      } catch {
+        if (!cancelled) setPairState(null);
+      }
+    };
+    load();
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [selectedQubit, secondQubit, currentScope]);
+
+  // 演示作业：running 时按 1.5 秒轮询，跑完就停。
+  useEffect(() => {
+    if (!demoJob?.job_id) return;
+    if (demoJob.status !== "running") return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await controlApi.demoScenarioStatus(demoJob.job_id);
+        if (!cancelled && res?.job) setDemoJob(res.job);
+      } catch {
+        /* 轮询失败不打断作业，下一轮再试 */
+      }
+    };
+    const timer = setInterval(load, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [demoJob?.job_id, demoJob?.status]);
+
+  const startDemo = useCallback(
+    async (options?: {
+      qubits?: string[];
+      coupler?: string;
+      mode?: "run" | "script";
+      stages?: "all" | "single" | "cz";
+    }) => {
+      const qubits =
+        options?.qubits ?? [selectedQubit, secondQubit].filter(Boolean);
+      const payload = {
+        qubits,
+        coupler: options?.coupler ?? coupler,
+        mode: options?.mode ?? "run",
+        stages: options?.stages ?? "all",
+      };
+      setDemoError(null);
+      try {
+        const res = await controlApi.demoScenario(payload);
+        if (res?.job_id) {
+          // 先占位，后端返回完整作业对象后由轮询刷新。
+          setDemoJob({
+            job_id: res.job_id,
+            status: "running",
+            params: payload,
+            stages: [],
+          });
+        } else {
+          setDemoError(res?.error ?? "演示作业没有返回 job_id");
+        }
+      } catch (err) {
+        setDemoError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [selectedQubit, secondQubit, coupler]
+  );
 
   /** 当前"活跃"的 run：优先取正在运行的，没有就取最近一次。 */
   const activeRun = useMemo<WorkflowRun | null>(() => {
@@ -249,6 +374,15 @@ export function useControlData(): ControlData {
     selectedQubit,
     setSelectedQubit,
     qubitState,
+    secondQubit,
+    setSecondQubit,
+    coupler,
+    setCoupler,
+    pairState,
+    pairStateTable,
+    demoJob,
+    demoError,
+    startDemo,
     quantumJobs,
     legacyJobs,
     runs,

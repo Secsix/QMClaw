@@ -177,6 +177,8 @@ tools/s21_photo_reader/_tmp_test/
 # ---------------------------------------------------------------------------
 # task_queue 账本默认落盘目录（每个 task 一个 json）
 /server/config/tasks/
+# 仓库根 config/tasks/：Hermes HERMES_HOME=仓库根 时 task_queue 的运行时账本
+/config/tasks/
 # Next.js 增量编译缓存
 /web/tsconfig.tsbuildinfo
 # 寄存器快照（本机状态，不是源码）

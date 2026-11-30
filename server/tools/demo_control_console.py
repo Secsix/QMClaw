@@ -20,6 +20,10 @@
     python tools/demo_control_console.py --reset                # 清空演练证据
     python tools/demo_control_console.py --mode script          # 不依赖后端实验是否可跑
 
+    # 双比特 CZ 全流程（单比特 6 态 ×2 比特 + CZ 5 态）
+    python tools/demo_control_console.py --scope pair --qubits q0,q1 --coupler c2
+    python tools/demo_control_console.py --scope pair --stages cz
+
 红线：本脚本只写「演练证据」与提交 QWF，不改任何配置、不碰 vendor、不开关硬件写闸门。
 """
 
@@ -473,10 +477,98 @@ def run_stage(
     }
 
 
+# ── 双比特 CZ 剧本（走 quantum_service 的 /demo/scenario 端点） ─────────────
+
+
+def submit_pair_scenario(
+    base: str,
+    qubits: List[str],
+    coupler: str,
+    stages: str = "all",
+    mode: str = "run",
+    ttl_s: float = DEFAULT_TTL_S,
+    timeout: float = 30.0,
+) -> str:
+    """提交「单比特 → CZ」剧本作业，返回 job_id。"""
+    payload = {
+        "qubits": list(qubits),
+        "coupler": coupler,
+        "mode": mode,
+        "stages": stages,
+        "ttl_s": ttl_s,
+    }
+    started = post_json(base, "/api/quantum/demo/scenario", payload, timeout=timeout)
+    if not started.get("success"):
+        raise RuntimeError(f"提交 CZ 剧本失败：{started.get('error') or started}")
+    job_id = str(started.get("job_id") or "")
+    if not job_id:
+        raise RuntimeError(f"提交 CZ 剧本没有拿到 job_id：{started}")
+    return job_id
+
+
+def wait_pair_scenario(
+    base: str,
+    job_id: str,
+    timeout: float = 900.0,
+    poll: float = 3.0,
+) -> Dict[str, Any]:
+    """轮询 CZ 剧本作业到终态，返回作业对象。"""
+    deadline = time.time() + max(5.0, timeout)
+    last: Dict[str, Any] = {}
+    while time.time() < deadline:
+        payload = get_json(base, f"/api/quantum/demo/scenario/status?job_id={job_id}")
+        job = payload.get("job") or {}
+        last = job
+        status = str(job.get("status") or "").lower()
+        if status and status != "running":
+            return job
+        time.sleep(poll)
+    raise TimeoutError(f"等待 CZ 剧本 {job_id} 超时（{timeout:.0f}s），最后状态：{last.get('status')}")
+
+
+def run_pair_demo(
+    base: str,
+    qubits: List[str],
+    coupler: str,
+    stages: str = "all",
+    mode: str = "run",
+    ttl_s: float = DEFAULT_TTL_S,
+    timeout: float = 900.0,
+) -> Dict[str, Any]:
+    """跑一遍「单比特 6 态 ×2 + CZ 5 态」剧本并打印看板。"""
+    job_id = submit_pair_scenario(base, qubits, coupler, stages=stages, mode=mode, ttl_s=ttl_s)
+    print(f"[剧本] 已提交作业 {job_id}（{' + '.join(qubits)}，耦合器 {coupler}，阶段 {stages}）")
+    job = wait_pair_scenario(base, job_id, timeout=timeout)
+    for stage in job.get("stages") or []:
+        mark = {"done": "✓", "failed": "✗", "skipped": "-", "running": "…", "pending": "·"}.get(
+            str(stage.get("status") or ""), "?"
+        )
+        src = stage.get("evidence_source") or "—"
+        print(f"  {mark} {stage.get('index')}. {stage.get('title')}"
+              f"｜证据来源 {src}｜{stage.get('evidence') or ''}")
+        if stage.get("error"):
+            print(f"      ! {stage['error']}")
+    states = job.get("states") or {}
+    for name, info in (states.get("qubits") or {}).items():
+        print(f"[状态] {name} → {info.get('state') or '—'}")
+    pair = states.get("pair") or {}
+    print(f"[状态] pair({(' + '.join(qubits))}) → {pair.get('state') or '—'}")
+    failed = job.get("failed_stages") or []
+    if failed:
+        print(f"[注意] 有 {len(failed)} 个阶段失败：{failed}")
+    return job
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="测控控制台（/control）演示剧本")
     parser.add_argument("--qubit", default="q0", help="演示比特（默认 q0）")
     parser.add_argument("--stage", default="all", help="1..6 或 all（默认 all）")
+    parser.add_argument("--scope", choices=("qubit", "pair"), default="qubit",
+                        help="qubit=单比特剧本（默认）；pair=单比特→CZ 全流程剧本")
+    parser.add_argument("--qubits", default="q0,q1", help="双比特剧本的两个比特，逗号分隔（默认 q0,q1）")
+    parser.add_argument("--coupler", default="c2", help="双比特剧本的耦合器（默认 c2）")
+    parser.add_argument("--stages", choices=("all", "single", "cz"), default="all",
+                        help="双比特剧本的阶段范围：all=全流程；single=只单比特；cz=只 CZ（默认 all）")
     parser.add_argument("--mode", choices=("run", "script"), default="run",
                         help="run=优先用运行 metrics 换算（默认）；script=直接用脚本口径")
     parser.add_argument("--reset", action="store_true", help="开始前清空演练证据")
@@ -490,6 +582,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     base = args.base.rstrip("/")
+
+    # 双比特 CZ 剧本：交给 quantum_service 的 /demo/scenario 编排（17 阶段）。
+    if args.scope == "pair":
+        pair_qubits = [q.strip() for q in str(args.qubits).split(",") if q.strip()]
+        if len(pair_qubits) != 2:
+            print(f"--qubits 需要恰好两个比特（逗号分隔），收到：{args.qubits}", file=sys.stderr)
+            return 2
+        print(f"演示比特 {' + '.join(pair_qubits)} · 耦合器 {args.coupler} · 网关 {base}"
+              f" · 模式 {args.mode} · 阶段 {args.stages}")
+        try:
+            if args.reset:
+                for name in pair_qubits:
+                    cleared = post_json(base, "/api/quantum/qubit/evidence/reset", {"name": name}, timeout=30)
+                    print(f"[重置] 已清空 {name} 的演练证据：{(cleared.get('removed') or [])}")
+            job = run_pair_demo(
+                base,
+                pair_qubits,
+                args.coupler,
+                stages=args.stages,
+                mode=args.mode,
+                ttl_s=args.ttl,
+                timeout=max(args.timeout, 900.0),
+            )
+        except RuntimeError as exc:
+            print(f"失败：{exc}", file=sys.stderr)
+            return 1
+        except TimeoutError as exc:
+            print(f"超时：{exc}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("已中断", file=sys.stderr)
+            return 130
+        if args.json:
+            print(json.dumps(job, ensure_ascii=False, indent=2))
+        print("\n打开 http://localhost:8081/control 查看：① 双比特 CZ 状态链 ② 演示进度与证据来源")
+        return 0
+
     if args.stage == "all":
         stages = [1, 2, 3, 4, 5, 6]
     else:

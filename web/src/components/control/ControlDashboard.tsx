@@ -4,7 +4,9 @@ import { useCallback, useMemo } from "react";
 
 import ControlCardGrid, { type ControlCardContent } from "@/components/control/ControlCardGrid";
 import ControlHeader from "@/components/control/ControlHeader";
+import DemoProgress from "@/components/control/DemoProgress";
 import LiveExperimentPanel from "@/components/control/LiveExperimentPanel";
+import PairStateGraph from "@/components/control/PairStateGraph";
 import QubitStateGraph from "@/components/control/QubitStateGraph";
 import QwfFlowPanel from "@/components/control/QwfFlowPanel";
 import { useControlLayout } from "@/components/control/useControlLayout";
@@ -67,6 +69,10 @@ export default function ControlDashboard() {
     [data]
   );
 
+  const handleStartDemo = useCallback(() => {
+    void data.startDemo();
+  }, [data]);
+
   const enabledScopes = useMemo(
     () => data.scopes.filter((s) => s.enabled),
     [data.scopes]
@@ -113,13 +119,23 @@ export default function ControlDashboard() {
           ) : null}
         </div>
       ),
-      body: (
-        <QubitStateGraph
-          table={data.stateTable}
-          state={data.qubitState}
-          qubitName={data.selectedQubit || "—"}
-        />
-      ),
+      body:
+        data.currentScope === "pair" ? (
+          <div className="qm-pair-wrap">
+            <PairStateGraph
+              table={data.pairStateTable}
+              state={data.pairState}
+              pairLabel={`${data.selectedQubit} + ${data.secondQubit}`}
+            />
+            <DemoProgress job={data.demoJob} error={data.demoError} />
+          </div>
+        ) : (
+          <QubitStateGraph
+            table={data.stateTable}
+            state={data.qubitState}
+            qubitName={data.selectedQubit || "—"}
+          />
+        ),
     },
     {
       id: "qwfFlow",
@@ -189,6 +205,12 @@ export default function ControlDashboard() {
         lastUpdated={data.lastUpdated}
         error={data.error}
         partialErrors={data.partialErrors}
+        secondQubit={data.secondQubit}
+        onSelectSecondQubit={data.setSecondQubit}
+        coupler={data.coupler}
+        onChangeCoupler={data.setCoupler}
+        onStartDemo={handleStartDemo}
+        demoRunning={data.demoJob?.status === "running"}
       />
 
       <main className="qm-control-main">

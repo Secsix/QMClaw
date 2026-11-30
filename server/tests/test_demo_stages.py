@@ -199,6 +199,11 @@ class TestArgParsing(unittest.TestCase):
         rc = demo.main(["--stage", "9", "--base", "http://127.0.0.1:1", "--timeout", "0.1"])
         self.assertNotEqual(rc, 0)
 
+    def test_pair_scope_needs_exactly_two_qubits(self) -> None:
+        # 比特数不对时要在联网之前就退出
+        rc = demo.main(["--scope", "pair", "--qubits", "q0", "--base", "http://127.0.0.1:1"])
+        self.assertEqual(rc, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
