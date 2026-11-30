@@ -213,9 +213,16 @@ _register(ExperimentSpec(
         "probe": {
             "default": "full",
             "unit": "",
-            "desc": "探针：full/bell/parity/reference/fidelity/phase/frame/leakage",
+            "desc": "探针：full/bell/parity/reference/fidelity/phase/frame/leakage/zpa",
         },
         "phase_points": {"default": 9, "unit": "点", "desc": "相位/帧探针的扫描点数"},
+        "zpa_points": {"default": 9, "unit": "点", "desc": "zpa 工作点扫描的旋钮档数"},
+        "zpa_span_rad": {"default": 0.2, "unit": "rad", "desc": "zpa 扫描的旋钮半宽"},
+        "zpa_true_offset_rad": {
+            "default": 0.05,
+            "unit": "rad",
+            "desc": "模拟侧注入的耦合器相位失配（工作点偏移真值）",
+        },
     },
     impl=f"{_IMPL_MODULE}:_build_cz",
 ))

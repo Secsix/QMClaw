@@ -40,12 +40,14 @@ class TestScenarioShape(unittest.TestCase):
             with self.subTest(stage=item["id"]):
                 self.assertIn(item["evidence_key"], known)
 
-    def test_zpa_stage_is_script_only(self) -> None:
-        """模拟后端没有 DCZ 零点扫描，zpa 阶段只能按脚本口径标。"""
+    def test_zpa_stage_runs_on_sim_backend(self) -> None:
+        """模拟后端能算 zpa（扫耦合器相位旋钮实测条件相位曲线），不再走脚本口径。"""
         zpa = demo_scenario.CZ_STAGES[0]
         self.assertEqual(zpa["probe"], "zpa")
-        self.assertEqual(zpa["source"], "script")
-        self.assertTrue(zpa["script_evidence"])
+        self.assertEqual(zpa["source"], "sim")
+        self.assertEqual(zpa["evidence_key"], "zpa_point")
+        # 脚本口径必须留空：zpa_point 只能来自 qiskit 实跑，不能预设
+        self.assertFalse(zpa["script_evidence"])
 
     def test_other_cz_stages_are_sim(self) -> None:
         for item in demo_scenario.CZ_STAGES[1:]:
@@ -119,24 +121,32 @@ class TestRunnerPureFunctions(unittest.TestCase):
     def test_collect_metrics_empty(self) -> None:
         self.assertEqual(demo_runner.collect_metrics({}), {})
 
-    def test_decide_evidence_prefers_metrics(self) -> None:
-        stage = {"script_evidence": {"contrast": 0.30}}
-        evidence, notes = demo_runner.decide_evidence(stage, {"contrast": 0.85})
+    def test_evidence_from_metrics_prefers_real_metrics(self) -> None:
+        stage = {"wanted_evidence": ["contrast"]}
+        evidence, notes, missing = demo_runner.evidence_from_metrics(stage, {"contrast": 0.85})
         self.assertEqual(evidence, {"contrast": 0.85})
+        self.assertEqual(missing, [])
         self.assertTrue(notes)
 
-    def test_decide_evidence_falls_back_to_script(self) -> None:
+    def test_evidence_from_metrics_does_not_pad_missing_keys(self) -> None:
+        """缺键不补：状态机要停在真实位置，不能用脚本值假装测过。"""
+        stage = {"wanted_evidence": ["contrast", "t1_us"]}
+        evidence, notes, missing = demo_runner.evidence_from_metrics(stage, {"contrast": 0.85})
+        self.assertEqual(evidence, {"contrast": 0.85})
+        self.assertEqual(missing, ["t1_us"])
+        self.assertTrue(any("不补值" in note for note in notes))
+
+    def test_evidence_from_metrics_without_metrics_is_all_missing(self) -> None:
+        stage = {"wanted_evidence": ["freq_locked"]}
+        evidence, notes, missing = demo_runner.evidence_from_metrics(stage, {})
+        self.assertEqual(evidence, {})
+        self.assertEqual(missing, ["freq_locked"])
+
+    def test_evidence_from_script_is_labelled(self) -> None:
         stage = {"script_evidence": {"freq_locked": True}}
-        evidence, notes = demo_runner.decide_evidence(stage, {"unrelated": 1})
+        evidence, notes = demo_runner.evidence_from_script(stage)
         self.assertEqual(evidence, {"freq_locked": True})
         self.assertTrue(any("脚本口径" in note for note in notes))
-
-    def test_decide_evidence_pads_missing_keys(self) -> None:
-        stage = {"script_evidence": {"contrast": 0.30, "t1_us": 45.0}}
-        evidence, notes = demo_runner.decide_evidence(stage, {"contrast": 0.85})
-        self.assertEqual(evidence["contrast"], 0.85)
-        self.assertEqual(evidence["t1_us"], 45.0)
-        self.assertTrue(any("补齐" in note for note in notes))
 
     def test_pair_key_matches_pair_state(self) -> None:
         self.assertEqual(demo_runner._pair_key(["q0", "q1"]), pair_state.pair_name(("q0", "q1")))

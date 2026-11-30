@@ -55,11 +55,25 @@ STAGE_TITLES: Dict[int, str] = {
 #: 脚本口径的证据值（模拟后端跑不出这些指标时用；**不是台账实测**）
 STAGE_SCRIPT_EVIDENCE: Dict[int, Dict[str, Any]] = {
     1: {"freq_locked": True},
-    2: {"contrast": 0.30},
+    2: {"amp_calibrated": True},
     3: {"contrast": 0.85},
     4: {"t1_us": 45.0},
     5: {"t2_star_us": 32.0},
     6: {"xeb_gate_fidelity": 0.995},
+}
+
+#: 每个阶段**必须**从本次实测指标里换算出来的证据键。
+#:
+#: 演练模式（``mode="run"``）只认这些键：从 qiskit 实跑指标里换算出来就写，
+#: 换算不出来就是**缺**（记 evidence_missing + degraded），**绝不用脚本值补齐**。
+#: 脚本口径（``mode="script"``）才用 STAGE_SCRIPT_EVIDENCE。
+STAGE_WANTED_EVIDENCE: Dict[int, Tuple[str, ...]] = {
+    1: ("freq_locked",),
+    2: ("amp_calibrated",),
+    3: ("contrast",),
+    4: ("t1_us",),
+    5: ("t2_star_us",),
+    6: ("xeb_gate_fidelity",),
 }
 
 #: QWF 文本模板（``__QUBIT__`` 会被替换成比特名）
@@ -220,10 +234,10 @@ CZ_STAGES: Tuple[Dict[str, Any], ...] = (
         "title": "CZ 零点扫描（DCZ）",
         "probe": "zpa",
         "evidence_key": "zpa_point",
-        "script_evidence": {"zpa_point": True},
+        "script_evidence": {},
         "target_state": "cz_point_found",
-        "source": "script",
-        "note": "CZ 零点扫描需要真机 DCZ 节点（cz_nodes），模拟后端不提供；演示按脚本口径标记 zpa_point。",
+        "source": "sim",
+        "note": "模拟后端跑 cz.dcz(probe=zpa)：扫耦合器相位旋钮并实测条件相位曲线，工作点来自 qiskit 模拟（source=sim）。",
     },
     {
         "id": "cz_phase",
@@ -307,6 +321,7 @@ def build_scenario(
                         "fn": STAGE_EXPERIMENTS[stage]["fn"],
                         "qwf": stage_qwf(stage, qubit),
                         "script_evidence": dict(STAGE_SCRIPT_EVIDENCE[stage]),
+                        "wanted_evidence": list(STAGE_WANTED_EVIDENCE[stage]),
                         "evidence_key": None,
                         "target_state": SINGLE_TARGET_STATES[stage],
                         "source": "demo",
@@ -329,6 +344,7 @@ def build_scenario(
                     "fn": "cz.dcz",
                     "qwf": None,
                     "script_evidence": dict(cz.get("script_evidence") or {}),
+                    "wanted_evidence": [cz["evidence_key"]],
                     "evidence_key": cz["evidence_key"],
                     "probe": cz["probe"],
                     "target_state": cz["target_state"],

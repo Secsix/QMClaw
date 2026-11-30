@@ -17,7 +17,7 @@ qiskit，因此本模块**不得 import qiskit**，保持纯 Python + math。
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 __all__ = [
     "TARGET_CPHASE",
@@ -28,6 +28,7 @@ __all__ = [
     "leakage_proxy",
     "parity_from_counts",
     "wrap_pi",
+    "fit_zpa_working_point",
 ]
 
 #: 理想 CZ 的条件相位（rad）—— CZ 在 control=1 时给 target 加 π 相位。
@@ -194,6 +195,103 @@ def estimate_phase(
         "offset": c0,
         "points": float(n),
     }
+
+
+def _linfit(xs: Sequence[float], ys: Sequence[float]) -> Optional[Dict[str, float]]:
+    """一元最小二乘 y = a + b·x。点数不足或 x 无变化时返回 None。"""
+    n = min(len(xs), len(ys))
+    if n < 2:
+        return None
+    mx = sum(float(xs[i]) for i in range(n)) / n
+    my = sum(float(ys[i]) for i in range(n)) / n
+    sxx = sum((float(xs[i]) - mx) ** 2 for i in range(n))
+    if sxx <= 1e-15:
+        return None
+    sxy = sum((float(xs[i]) - mx) * (float(ys[i]) - my) for i in range(n))
+    b = sxy / sxx
+    a = my - b * mx
+    resid = [float(ys[i]) - (a + b * float(xs[i])) for i in range(n)]
+    ss_tot = sum((float(ys[i]) - my) ** 2 for i in range(n))
+    ss_res = sum(r * r for r in resid)
+    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-15 else 1.0
+    rms = math.sqrt(sum(r * r for r in resid) / n)
+    return {"a": a, "b": b, "r2": r2, "rms": rms, "points": float(n)}
+
+
+def fit_zpa_working_point(
+    knobs: Sequence[float],
+    phases: Sequence[float],
+    *,
+    target: float = TARGET_CPHASE,
+    min_points: int = 5,
+    min_slope: float = 0.5,
+    min_r2: float = 0.5,
+) -> Dict[str, Any]:
+    """扫耦合器相位旋钮，找 CZ 工作点（条件相位 = target 的那一档旋钮）。
+
+    口径
+    ----
+    扫描旋钮 u（rad），每个 u 实测一次条件相位 φ(u)（见
+    `qiskit_circuits._cz_phase_series` 的干涉序列）。理想 CZ 在
+    control=1 时给 target 加 π 相位；旋钮 u 把有效相位推成
+
+        φ(u) = target + (δ − u)
+
+    其中 δ 是耦合器的相位失配。于是 φ 穿过 target 的那一档旋钮就是工作点
+    u\\* = δ（旋钮要往回拧多少，耦合器才落在最佳点）。
+
+    拟合
+    ----
+    把 φ 折到 target 附近（`wrap_pi(φ − target)`），对 (u, φ−target) 做一元
+    最小二乘 φ−target = a + b·u，解 a + b·u\\* = 0 得 u\\*。
+
+    返回
+    ----
+    `zpa_point` 只在**确实解出工作点**时为 True：点数够、斜率够（相位随旋钮
+    真的在动）、拟合质量够、解出的 u\\* 落在扫描范围内。任一条不满足就返回
+    False —— 解不出就是解不出，不回落成 True（这是状态机的输入，不能糊弄）。
+    解不出时 `zpa_residual_rad` 留 0.0（无拟合可言；不能用 inf，JSON 装不下）。
+
+    注意：本函数**不设任何阈值口径**，判据阈值在 `server/config/lab_criteria.json`
+    （由人维护）；这里的 min_points / min_slope / min_r2 只是"这次拟合还算不算
+    一次有效扫描"的内部下限，不是物理判据。
+    """
+    n = min(len(knobs), len(phases))
+    out: Dict[str, Any] = {
+        "zpa_point": False,
+        "zpa_offset": 0.0,
+        "zpa_residual_rad": 0.0,
+        "zpa_slope": 0.0,
+        "zpa_r2": 0.0,
+        "zpa_points": float(n),
+    }
+    if n < int(min_points):
+        return out
+
+    xs = [float(knobs[i]) for i in range(n)]
+    ys = [wrap_pi(float(phases[i]) - float(target)) for i in range(n)]
+    fit = _linfit(xs, ys)
+    if fit is None:
+        return out
+
+    a = fit["a"]
+    b = fit["b"]
+    out["zpa_slope"] = b
+    out["zpa_r2"] = fit["r2"]
+    if abs(b) < float(min_slope) or fit["r2"] < float(min_r2):
+        return out
+
+    u_star = -a / b
+    lo = min(xs)
+    hi = max(xs)
+    if not (lo - 1e-9 <= u_star <= hi + 1e-9):
+        # 解出的工作点不在扫描范围内 —— 没扫到，不能算找到
+        return out
+
+    out["zpa_offset"] = u_star
+    out["zpa_residual_rad"] = fit["rms"]
+    out["zpa_point"] = True
+    return out
 
 
 def leakage_proxy(p10_count: float, total: float) -> float:

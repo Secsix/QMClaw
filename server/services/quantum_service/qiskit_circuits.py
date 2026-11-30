@@ -50,6 +50,7 @@ from qiskit_aer.noise import (
 from services.quantum_service.cz_metrics import (
     TARGET_CPHASE,
     estimate_phase,
+    fit_zpa_working_point,
     leakage_proxy,
     parity_from_counts,
     reference_subtracted,
@@ -763,17 +764,18 @@ def _build_swap(req: QiskitRequest) -> ExperimentOutcome:
 
 
 # CZ 探针（protocol）清单 —— 与 state_machine.json 里 pair 边的 probe 字段一一对应
-_CZ_PROBES = ("full", "bell", "parity", "reference", "fidelity", "phase", "frame", "leakage")
+_CZ_PROBES = ("full", "bell", "parity", "reference", "fidelity", "phase", "frame", "leakage", "zpa")
 
 
 def _cz_phase_series(
     req: QiskitRequest,
-    nm: Any,
+    noise_model: Optional[NoiseModel],
     *,
     apply_cz: bool,
     control_excited: bool,
     thetas: List[float],
     seed_base: int,
+    cz_angle: Optional[float] = None,
 ) -> Tuple[List[float], List[float]]:
     """CZ 相位干涉序列（每个 θ 一条线路）。
 
@@ -782,6 +784,12 @@ def _cz_phase_series(
 
     理想下 P1(θ) = (1 - cos(θ + φ)) / 2，φ 是 CZ 落在 target 上的相位
     （CZ 打开时 φ = π，不打开时 φ = 0）。`cz_metrics.estimate_phase` 拟合这个模型。
+
+    `noise_model` 传给 `_aer_counts`（None = 无噪声）。
+
+    `cz_angle` 不为 None 时用**受控相位**代替 CZ：CP(φ) 给 target 挂 φ 的相位，
+    于是实测 φ 就是传入的 `cz_angle`（CZ 本身等价于 CP(π)）。这是模拟侧
+    「耦合器相位失配」的唯一入口 —— 真机上这个相位由耦合器旋钮给，不是软件设的。
     """
     probs: List[float] = []
     for idx, theta in enumerate(thetas):
@@ -790,11 +798,14 @@ def _cz_phase_series(
             qc.x(0)
         qc.h(1)
         if apply_cz:
-            qc.cz(0, 1)
+            if cz_angle is None:
+                qc.cz(0, 1)
+            else:
+                qc.cp(float(cz_angle), 0, 1)
         qc.rz(float(theta), 1)
         qc.h(1)
         qc.measure(1, 0)
-        counts = _aer_counts(qc, req.shots, seed_base + 1000 * (idx + 1), nm)
+        counts = _aer_counts(qc, req.shots, seed_base + 1000 * (idx + 1), noise_model)
         total = float(sum(counts.values())) or 1.0
         probs.append(float(counts.get("1", 0)) / total)
     return list(thetas), probs
@@ -820,8 +831,12 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
       - `frame`     同一套干涉序列但不打开 CZ ⇒ `frame_residual_rad`（理想 0，即帧误差）
       - `leakage`   制备 |10⟩ 加 CZ，看 |10⟩ 还剩多少 ⇒ `cz_leakage`（理想 0）
 
-    `probe=zpa` 不可用：DCZ 零点扫描只有真机 `cz_nodes` 有，模拟后端给不出，
-    zpa_point 请走演练证据（source=script）。
+    `probe=zpa` 工作点扫描（**模拟侧可算**）：真机上 DCZ 零点扫描要靠
+    `cz_nodes` 的耦合器旋钮，软件给不出；模拟侧用「耦合器相位失配」建模：
+    旋钮 u 扫过一段范围，每个 u 实测一次条件相位 φ(u)，拟合 φ 穿过 π 的
+    那个 u 就是工作点偏移。口径见 `cz_metrics.fit_zpa_working_point`
+    （φ(u) = target + (δ − u)，解出 δ = 工作点偏移）。
+    ⇒ `zpa_point`（布尔：工作点找到 / 没找到）、`zpa_offset`（偏移量 rad，纯展示）。
 
     counts 键是 little-endian（'01' 表示 q0=1, q1=0），取位用 `_qubit_bit`。
 
@@ -830,11 +845,6 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
     （理想 CZ 相位实验 parity_x = −1 ⇒ cz_fidelity = (1 − parity_x)/2 = 1.0）。
     """
     probe = str(req.p("probe", "full") or "full").strip().lower()
-    if probe == "zpa":
-        raise ValueError(
-            "probe=zpa 需要真机 DCZ 零点扫描（cz_nodes），模拟后端不提供；"
-            "zpa_point 请走演练证据（source=script）"
-        )
     if probe not in _CZ_PROBES:
         raise ValueError(
             f"未知的 CZ 探针: {probe!r}（可选: {', '.join(_CZ_PROBES)}）"
@@ -969,6 +979,54 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
         metrics["cz_leakage"] = leakage_proxy(p10, lk_total)
         extra["leakage_counts"] = lk_counts
 
+    # ⑧ 工作点（zpa）扫描：扫耦合器相位旋钮，找条件相位 = π 的那一档
+    #
+    # 真机上这一步是拿 `cz_nodes` 的耦合器旋钮一档一档拧，软件给不出；
+    # 模拟侧用「相位失配」建模：旋钮 u 把有效相位推成
+    #     φ(u) = target + (δ − u)
+    # 于是 φ 穿过 π 的那一档旋钮 u* = δ 就是工作点偏移。
+    # 每个 u 实测一次条件相位（干涉序列），拟合交给
+    # `cz_metrics.fit_zpa_working_point` —— 解不出就是 False，不回落 True。
+    zpa_knobs: List[float] = []
+    zpa_phases: List[float] = []
+    if probe == "zpa":
+        zpa_points = max(5, int(req.pi("zpa_points", 9)))
+        zpa_span = float(req.pf("zpa_span_rad", 0.2))
+        delta_true = float(req.pf("zpa_true_offset_rad", 0.05))
+        # 内层干涉序列点数：3 个点起步（要拟合 cos/sin + 偏置），5 个点够稳
+        inner_points = 5
+        inner_thetas = [2.0 * math.pi * i / inner_points for i in range(inner_points)]
+        zpa_knobs = [
+            -zpa_span + 2.0 * zpa_span * i / (zpa_points - 1)
+            for i in range(zpa_points)
+        ]
+        for idx, knob in enumerate(zpa_knobs):
+            _, knob_prob1 = _cz_phase_series(
+                req, nm,
+                apply_cz=True, control_excited=True,
+                thetas=inner_thetas, seed_base=req.seed + 200000 * (idx + 1),
+                cz_angle=TARGET_CPHASE + (delta_true - float(knob)),
+            )
+            knob_fit = estimate_phase(knob_prob1, inner_thetas, target=TARGET_CPHASE)
+            zpa_phases.append(float(knob_fit["phase_rad"]))
+        zpa_fit = fit_zpa_working_point(zpa_knobs, zpa_phases, target=TARGET_CPHASE)
+        metrics["zpa_point"] = bool(zpa_fit["zpa_point"])
+        metrics["zpa_offset"] = float(zpa_fit["zpa_offset"])
+        metrics["zpa_residual_rad"] = float(zpa_fit["zpa_residual_rad"])
+        metrics["zpa_slope"] = float(zpa_fit["zpa_slope"])
+        metrics["zpa_r2"] = float(zpa_fit["zpa_r2"])
+        extra["zpa_knobs"] = list(zpa_knobs)
+        extra["zpa_phases"] = list(zpa_phases)
+        extra["zpa_fit"] = {
+            "zpa_point": bool(zpa_fit["zpa_point"]),
+            "zpa_offset": float(zpa_fit["zpa_offset"]),
+            "zpa_residual_rad": float(zpa_fit["zpa_residual_rad"]),
+            "zpa_slope": float(zpa_fit["zpa_slope"]),
+            "zpa_r2": float(zpa_fit["zpa_r2"]),
+            "zpa_points": float(zpa_fit["zpa_points"]),
+        }
+        extra["zpa_true_offset_rad"] = delta_true
+
     # x 必须是**数值**：`qiskit_backend._plot_payload` 对 outcome.x 做 float()，
     # 文字标签会让整次执行 500（其它 builder 也都用具数值 x，文字放 xlabel）。
     plot_x: List[float] = []
@@ -1009,6 +1067,13 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
         plot_y = [float(metrics["cz_leakage"])]
         point_labels = ["|10> survival"]
         plot_ylabel = "Leakage"
+    elif probe == "zpa":
+        # 工作点扫描：横轴是耦合器相位旋钮 u（rad），纵轴是实测条件相位
+        plot_x = [float(u) for u in zpa_knobs]
+        plot_y = [float(p) for p in zpa_phases]
+        point_labels = ["Conditional phase"]
+        plot_ylabel = "Conditional phase (rad)"
+        plot_type = "line"
     else:  # full
         plot_x = [0, 1, 2]
         plot_y = [
@@ -1018,7 +1083,9 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
         ]
         point_labels = ["Bell state", "CZ phase", "CZ F_avg (reference-subtracted)"]
 
-    if plot_type == "line":
+    if probe == "zpa":
+        plot_xlabel = "Coupler knob u (rad)"
+    elif plot_type == "line":
         plot_xlabel = f"Check  [{qa} | {qb}]  rz phase on target  (rad)"
     else:
         plot_xlabel = f"Check  [{qa} | {qb}]  (" + ", ".join(

@@ -71,7 +71,7 @@ PAIR_NEXT_ACTION = {
 PAIR_EVIDENCE_SOURCES: Dict[str, Dict[str, Any]] = {
     "zpa_point": {
         "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q", "cz.dcz"],
-        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧走 cz.dcz(probe=zpa) 不支持，改用演练证据",
+        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧 cz.dcz(probe=zpa) 可直接给出（扫耦合器相位旋钮实测条件相位曲线后拟合工作点）",
     },
     "cphase": {
         "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase", "cz.dcz"],

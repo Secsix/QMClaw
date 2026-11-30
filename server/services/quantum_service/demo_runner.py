@@ -169,25 +169,42 @@ def _to_evidence(metrics: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     return to_evidence(metrics)
 
 
-def decide_evidence(stage: Dict[str, Any], metrics: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
-    """决定这一阶段写什么证据：能换算就换算，换算不出来就用脚本口径（并说清楚）。"""
-    script = dict(stage.get("script_evidence") or {})
-    wanted = list(script)
+def evidence_from_metrics(
+    stage: Dict[str, Any],
+    metrics: Dict[str, Any],
+) -> Tuple[Dict[str, Any], List[str], List[str]]:
+    """从**本次运行的指标**换算证据。
+
+    返回 ``(evidence, notes, missing)``：
+
+    * ``evidence`` —— 换算得出来的证据键（只写这些）；
+    * ``missing`` —— 换算不出来的键（**不补值**，由调用方标 degraded）；
+    * ``notes`` —— 给人看的说明。
+
+    这里**绝不**用脚本口径的值补缺键：状态机图要停在真实位置，
+    补出来的键会把「还没测」画成「已经测过」。
+    """
+    wanted = list(stage.get("wanted_evidence") or [])
     notes: List[str] = []
-    if metrics:
-        derived, derived_notes = _to_evidence(metrics)
-        notes.extend(derived_notes)
-        picked = {key: derived[key] for key in wanted if key in derived}
-        if picked:
-            missing = [key for key in wanted if key not in picked]
-            if missing:
-                notes.append("本次运行的 metrics 里缺这些键，用脚本口径补齐：" + ", ".join(missing))
-                for key in missing:
-                    picked[key] = script[key]
-            return picked, notes
+    if not metrics:
         notes.append("本次运行没有可换算的状态机指标")
-    notes.append("采用脚本口径（演练值，不是台账实测）")
-    return script, notes
+        return {}, notes, list(wanted)
+
+    derived, derived_notes = _to_evidence(metrics)
+    notes.extend(derived_notes)
+    picked = {key: derived[key] for key in wanted if key in derived}
+    missing = [key for key in wanted if key not in picked]
+    if missing:
+        notes.append(
+            "本次运行的指标里换算不出这些键（不补值，状态会停在真实位置）：" + ", ".join(missing)
+        )
+    return picked, notes, missing
+
+
+def evidence_from_script(stage: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """脚本口径证据（仅用于 mode="script"：明确标成演练值，不是台账实测）。"""
+    script = dict(stage.get("script_evidence") or {})
+    return script, ["采用脚本口径（演练值，不是台账实测）"]
 
 
 def write_evidence(
@@ -287,14 +304,25 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         except Exception as exc:  # noqa: BLE001 —— 出图失败不该让整条演示挂掉
             notes.append(f"模拟实验 {kind} 未成功：{exc}")
 
-    # dryRun 没给出可换算的指标时，退回同族模拟实验的指标（口径仍是模拟值）
-    if not metrics and sim_metrics:
+    # 证据只认**本次 qiskit 实跑**的指标。workflow dryRun 给的是上游写死的合成值
+    # （vendor/OpenQWF/qwf/const.py 的 FN_METRICS），它只用来留流程图与运行记录，
+    # 不能当实测指标写进状态机。
+    workflow_metrics = dict(metrics)
+    if sim_metrics:
         metrics = dict(sim_metrics)
-        notes.append("workflow 演练没有给出指标，改用同族模拟实验的指标换算")
+        notes.append("证据指标取自本次 qiskit 实跑（dryRun 的合成值只留作流程图/运行记录）")
+    else:
+        notes.append("同族模拟实验没有出指标：本次阶段不写证据（缺就是缺）")
 
-    evidence, ev_notes = decide_evidence(stage, metrics)
+    missing: List[str] = []
+    if mode == "run":
+        evidence, ev_notes, missing = evidence_from_metrics(stage, metrics)
+        source = "demo"
+    else:
+        evidence, ev_notes = evidence_from_script(stage)
+        source = "script"
     notes.extend(ev_notes)
-    source = "demo" if mode == "run" else "script"
+    degraded = bool(missing)
     written = write_evidence(
         service,
         qubit,
@@ -312,6 +340,9 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         "notes": notes,
         "metrics": metrics,
         "sim_metrics": sim_metrics,
+        "workflow_metrics": workflow_metrics,
+        "evidence_missing": missing,
+        "degraded": degraded,
         "plot_path": plot_path,
         "workflow_id": workflow_id,
         "run_status": run_status,
@@ -331,32 +362,36 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
     plot_path: Optional[str] = None
 
     if probe == "zpa":
-        # 模拟后端没有 DCZ 零点扫描（cz_nodes），按脚本口径标记，不假装测过
-        evidence = dict(stage.get("script_evidence") or {})
-        source = "script"
-        notes.append(stage.get("note") or "CZ 零点扫描需要真机，演示按脚本口径标记。")
-        run_id = None
+        # 模拟后端现在能算 zpa（扫耦合器相位旋钮 + 干涉序列实测条件相位），
+        # 所以和别的探针一样走 qiskit，不再用脚本口径假装测过。
+        params = {"probe": probe}
     else:
-        request = ExperimentRequest(
-            kind="cz.dcz",
-            qubits=tuple(pair),
-            params={"probe": probe, "phase_points": CZ_PHASE_POINTS},
-            do_plot=False,
-            coupler=coupler,
-            report_dataset=False,
-        )
-        outcome = run_experiment(service, request, backend="qiskit")
-        result = outcome["result"] if isinstance(outcome, dict) else outcome
-        if not result.ok:
-            raise RuntimeError(f"CZ 模拟执行失败：{result.error or result.status}")
-        metrics = dict(result.metrics or {})
-        plot_path = result.plot_path
-        run_id = result.run_id
-        derived, derived_notes = _to_evidence(metrics)
-        notes.extend(derived_notes)
-        key = stage.get("evidence_key")
-        if key not in derived:
-            raise RuntimeError(f"CZ 指标里没有 {key}（拿到 {sorted(derived)}）")
+        params = {"probe": probe, "phase_points": CZ_PHASE_POINTS}
+
+    request = ExperimentRequest(
+        kind="cz.dcz",
+        qubits=tuple(pair),
+        params=params,
+        do_plot=False,
+        coupler=coupler,
+        report_dataset=False,
+    )
+    outcome = run_experiment(service, request, backend="qiskit")
+    result = outcome["result"] if isinstance(outcome, dict) else outcome
+    if not result.ok:
+        raise RuntimeError(f"CZ 模拟执行失败：{result.error or result.status}")
+    metrics = dict(result.metrics or {})
+    plot_path = result.plot_path
+    run_id = result.run_id
+    derived, derived_notes = _to_evidence(metrics)
+    notes.extend(derived_notes)
+    key = stage.get("evidence_key")
+    missing: List[str] = []
+    if key not in derived:
+        missing = [str(key)]
+        evidence: Dict[str, Any] = {}
+        notes.append(f"CZ 指标里换算不出 {key}（拿到 {sorted(derived)}）：不补值，状态会停在真实位置")
+    else:
         evidence = {key: derived[key]}
         notes.append(f"指标来自 qiskit 模拟（probe={probe}，source=sim），不是台账实测")
 
@@ -378,9 +413,12 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
         "notes": notes,
         "metrics": metrics,
         "sim_metrics": metrics if source == "sim" else {},
+        "workflow_metrics": {},
+        "evidence_missing": missing,
+        "degraded": bool(missing),
         "plot_path": plot_path,
         "workflow_id": None,
-        "run_status": "qiskit_completed" if probe != "zpa" else None,
+        "run_status": "qiskit_completed",
     }
 
 
@@ -397,8 +435,12 @@ def _pair_key(qubits: List[str]) -> str:
 # ── 状态快照 ───────────────────────────────────────────────────────────────
 
 
-def _snapshot_states(service: Any, job: Dict[str, Any]) -> None:
-    """跑完后记一份比特状态与 pair 状态快照（前端直接显示）。"""
+def _snapshot_states(service: Any, job: Dict[str, Any]) -> Dict[str, Any]:
+    """记一份比特状态与 pair 状态快照（前端直接显示）。
+
+    每跑完一个阶段就调一次，让状态图能看着一步步走，而不是最后才动。
+    返回值同时挂到 job["states"]（最后一次快照）。
+    """
     qubits: List[str] = list(job["params"]["qubits"])
     qubit_states: Dict[str, Any] = {}
     for qubit in qubits:
@@ -426,7 +468,34 @@ def _snapshot_states(service: Any, job: Dict[str, Any]) -> None:
         except Exception as exc:  # noqa: BLE001
             pair_state = {"state": None, "ok": False, "error": str(exc)}
 
-    job["states"] = {"qubits": qubit_states, "pair": pair_state}
+    snapshot = {"qubits": qubit_states, "pair": pair_state}
+    job["states"] = snapshot
+    return snapshot
+
+
+def _reset_drill_evidence(service: Any, qubits: List[str]) -> Dict[str, Any]:
+    """演练前清空**演练证据通道**（q0/q1 与 pair 命名空间）。
+
+    只清 evidence_store（演练通道），不碰台账；这样状态图才会从 unknown
+    一步步走，而不是一上来就在上一轮的终态。复用 quantum_service 的
+    ``/qubit/evidence/reset`` 处理器，行为与前端按钮一致。
+    """
+    targets: List[str] = [str(q) for q in qubits if str(q)]
+    if len(targets) >= 2:
+        targets.append(_pair_key(targets[:2]))
+    cleared: List[str] = []
+    errors: List[str] = []
+    for name in targets:
+        try:
+            response = service._handle_qubit_evidence_reset({"name": name})  # noqa: SLF001
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{name}: {exc}")
+            continue
+        if response.get("success"):
+            cleared.append(name)
+        else:
+            errors.append(f"{name}: {response.get('error') or response}")
+    return {"cleared": cleared, "errors": errors, "ok": not errors}
 
 
 # ── 作业（job）管理 ────────────────────────────────────────────────────────
@@ -445,6 +514,22 @@ def save_job(job: Dict[str, Any]) -> None:
         job["report_path"] = str(path)
     except Exception as exc:  # noqa: BLE001 —— 落盘失败不该让演示失败
         _log(f"作业报告落盘失败：{exc}")
+
+
+def _as_bool(value: Any, default: bool = True) -> bool:
+    """把请求里的开关值解析成 bool（容错：字符串 "false"/"0"/"off" 都算 False）。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("0", "false", "no", "off", "none", ""):
+        return False
+    if text in ("1", "true", "yes", "on"):
+        return True
+    return default
 
 
 def normalize_params(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -486,6 +571,9 @@ def normalize_params(params: Dict[str, Any]) -> Dict[str, Any]:
         "ttl_s": ttl_s,
         "workflow_timeout": workflow_timeout,
         "workflow_base": params.get("workflow_base"),
+        # 演练前是否清空演练证据通道（默认清：状态图要从头演一遍）。
+        # 只清演练通道（evidence_store），不碰台账。
+        "reset_before_run": _as_bool(params.get("reset_before_run"), True),
     }
 
 
@@ -498,6 +586,15 @@ def start_job(service: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return {"success": False, "error": "没有可跑的阶段（检查 qubits / stages）"}
 
     job_id = f"demo_{time.strftime('%Y%m%d_%H%M%S')}_{abs(hash((tuple(qubits), normalized['stages'], time.time()))) % 10000:04d}"
+    reset_result: Dict[str, Any] = {"ok": True, "cleared": [], "errors": []}
+    if normalized.get("reset_before_run"):
+        reset_result = _reset_drill_evidence(service, qubits)
+        if not reset_result.get("ok"):
+            return {
+                "success": False,
+                "error": "演练前重置演练证据失败：" + "；".join(reset_result.get("errors") or []),
+                "reset": reset_result,
+            }
     job: Dict[str, Any] = {
         "job_id": job_id,
         "status": "running",
@@ -507,6 +604,7 @@ def start_job(service: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         "plan_labels": scenario_labels(plan),
         "stages": [],
         "states": {},
+        "reset": reset_result,
         "report_path": None,
     }
     for item in plan:
@@ -546,6 +644,15 @@ def _run_job(service: Any, job: Dict[str, Any]) -> None:
             stage["error"] = str(exc)
             stage["notes"] = list(stage.get("notes") or []) + [f"阶段失败：{exc}"]
         stage["finished_at"] = _now()
+        # 每跑完一个阶段就拍一次状态快照：状态图能看着一步步走
+        try:
+            snapshot = _snapshot_states(service, job)
+            stage["state_after"] = {
+                "qubits": snapshot.get("qubits") or {},
+                "pair": snapshot.get("pair") or {},
+            }
+        except Exception as exc:  # noqa: BLE001
+            stage["state_after"] = {"error": str(exc)}
         job["updated_at"] = _now()
         save_job(job)
 

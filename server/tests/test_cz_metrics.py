@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 import unittest
@@ -32,6 +33,7 @@ from services.quantum_service.cz_metrics import (  # noqa: E402
     PAULI_ERROR_WEIGHT,
     TARGET_CPHASE,
     estimate_phase,
+    fit_zpa_working_point,
     gate_fidelity_avg,
     leakage_proxy,
     parity_from_counts,
@@ -224,6 +226,49 @@ class TestLabCriteria(unittest.TestCase):
         bad = metrics_mod.evaluate("cz_gate_fidelity", 0.97, self.criteria)
         self.assertFalse(bad["ok"])
         self.assertEqual(bad["verdict"], "degraded")
+
+
+class TestFitZpaWorkingPoint(unittest.TestCase):
+    """扫耦合器相位旋钮拟合 CZ 工作点（φ(u)=target+(δ−u)，解 u*=δ）。"""
+
+    @staticmethod
+    def _series(offset: float, n: int = 9, span: float = 0.2):
+        knobs = [(-span + 2.0 * span * i / (n - 1)) for i in range(n)]
+        phases = [TARGET_CPHASE + (offset - u) for u in knobs]
+        return knobs, phases
+
+    def test_finds_offset(self):
+        knobs, phases = self._series(0.05)
+        out = fit_zpa_working_point(knobs, phases)
+        self.assertTrue(out["zpa_point"])
+        self.assertAlmostEqual(out["zpa_offset"], 0.05, places=6)
+        self.assertAlmostEqual(out["zpa_slope"], -1.0, places=6)
+        self.assertGreater(out["zpa_r2"], 0.99)
+        self.assertEqual(out["zpa_points"], 9)
+
+    def test_too_few_points_is_not_found(self):
+        knobs, phases = self._series(0.05, n=3)
+        out = fit_zpa_working_point(knobs, phases)
+        self.assertFalse(out["zpa_point"])
+        self.assertEqual(out["zpa_offset"], 0.0)
+        self.assertEqual(out["zpa_residual_rad"], 0.0)  # 不能是 inf（JSON 装不下）
+
+    def test_flat_curve_is_not_found(self):
+        knobs = [-0.2, -0.1, 0.0, 0.1, 0.2]
+        phases = [TARGET_CPHASE] * 5  # 相位不随旋钮动 → 没扫到工作点
+        out = fit_zpa_working_point(knobs, phases)
+        self.assertFalse(out["zpa_point"])
+
+    def test_offset_outside_scan_is_not_found(self):
+        knobs, phases = self._series(1.5)  # 工作点在扫描范围外
+        out = fit_zpa_working_point(knobs, phases)
+        self.assertFalse(out["zpa_point"])
+
+    def test_result_is_json_serialisable(self):
+        knobs, phases = self._series(0.05)
+        out = fit_zpa_working_point(knobs, phases)
+        json.dumps(out)  # 不抛异常即通过
+        self.assertIsInstance(out["zpa_point"], bool)
 
 
 if __name__ == "__main__":

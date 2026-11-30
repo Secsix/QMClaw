@@ -52,6 +52,10 @@ PASSTHROUGH_NUMERIC: Tuple[str, ...] = (
     "frame_residual_rad",
     "zpa_curve",
     "t1_by_zpa",
+    # CZ 工作点偏移量（rad）：模拟侧 cz.dcz(probe=zpa) 拟合出来，纯展示用
+    "zpa_offset",
+    # zpa_point 是布尔量（工作点找到 / 没找到），靠 FLAG_EVIDENCE 直采信
+    "zpa_point",
     # 曲线类可能以点数组形式给出，_num 失败时下面的 bool/数值分支会跳过
 )
 
@@ -81,7 +85,8 @@ ALIASES: Tuple[Tuple[str, str], ...] = (
 
 
 #: 语义是布尔量的证据键（其余键收到 bool 视为噪声）
-FLAG_EVIDENCE: Tuple[str, ...] = ("freq_locked", "amp_calibrated")
+#: zpa_point 是 CZ 工作点「找到 / 没找到」的布尔量，状态机按它判 cz_point_found
+FLAG_EVIDENCE: Tuple[str, ...] = ("freq_locked", "amp_calibrated", "zpa_point")
 
 
 def _num(value: Any) -> Optional[float]:
