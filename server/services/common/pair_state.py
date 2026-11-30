@@ -70,24 +70,24 @@ PAIR_NEXT_ACTION = {
 #: 每类 pair 证据由哪个厂商动作产出（评审时"缺什么、该跑什么"直接查这张表）
 PAIR_EVIDENCE_SOURCES: Dict[str, Dict[str, Any]] = {
     "zpa_point": {
-        "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q"],
-        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*",
+        "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q", "cz.dcz"],
+        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧走 cz.dcz(probe=zpa) 不支持，改用演练证据",
     },
     "cphase": {
-        "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase"],
-        "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）",
+        "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase", "cz.dcz"],
+        "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）；模拟侧 cz.dcz(probe=phase) 直接给出 cphase",
     },
     "frame_residual_rad": {
-        "produced_by": ["cz.sq_phase_xeb", "cz.run_xeb"],
-        "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径",
+        "produced_by": ["cz.sq_phase_xeb", "cz.run_xeb", "cz.dcz"],
+        "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径；模拟侧 cz.dcz(probe=frame) 给出 frame_residual_rad",
     },
     "cz_leakage": {
-        "produced_by": ["cz.interaction", "cz.swap11to20"],
-        "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage",
+        "produced_by": ["cz.interaction", "cz.swap11to20", "cz.dcz"],
+        "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage；模拟侧 cz.dcz(probe=leakage) 给出 cz_leakage",
     },
     "cz_gate_fidelity": {
-        "produced_by": ["cz.run_xeb", "cz.sq_phase_xeb"],
-        "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分",
+        "produced_by": ["cz.run_xeb", "cz.sq_phase_xeb", "cz.dcz"],
+        "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分；模拟侧 cz.dcz(probe=fidelity) 给出同轮 reference 扣减后的 F_avg",
     },
 }
 
@@ -117,6 +117,28 @@ PAIR_METRIC_KEYS: Dict[str, str] = {
     "leakage": "cz_leakage",
     "cz_gate_fidelity": "cz_gate_fidelity",
     "cz_fidelity": "cz_gate_fidelity",
+    # P1 起：cz.dcz probe=fidelity 的同轮 reference 扣减口径
+    # （cz_gate_fidelity_avg = F_avg，是判据 metrics.cz_gate_fidelity 认的那一个）
+    "cz_gate_fidelity_avg": "cz_gate_fidelity",
+    "cz_fidelity_refsub": "cz_gate_fidelity",
+}
+
+#: 多个 metric 映射到同一个证据键时的优先级（大者优先）。
+#:
+#: 同轮 reference 扣减过的口径（refsub / avg）比裸 parity 推出来的 cz_fidelity 可信：
+#: 后者把整条链路的共同误差也算进了门本身。同优先级时仍按"后完成的 run 覆盖"处理。
+PAIR_METRIC_PRIORITY: Dict[str, int] = {
+    "cphase": 30,
+    "cphase_rad": 20,
+    "cz_cphase": 10,
+    "frame_residual_rad": 30,
+    "cz_frame_residual": 20,
+    "cz_leakage": 30,
+    "leakage": 20,
+    "cz_gate_fidelity_avg": 30,
+    "cz_fidelity_refsub": 25,
+    "cz_gate_fidelity": 20,
+    "cz_fidelity": 10,
 }
 
 #: 厂商 CZ 动作名（用于从台账识别"这条记录是 CZ 的"）
@@ -138,6 +160,8 @@ PAIR_FUNCTIONS = (
     "zpa_q_czecho",
     "zpa_c_czecho",
     "gate_time_czecho",
+    # DSL 词表项 cz.dcz（分探针跑 phase / frame / leakage / fidelity）
+    "dcz",
 )
 
 #: 哪些 CZ 动作能证明"工作点已找到"
@@ -534,6 +558,7 @@ def evidence_from_pair_records(
     wanted = {str(q) for q in (qubits or [])}
     evidence: Dict[str, Any] = {}
     sources: Dict[str, Any] = {}
+    evidence_priority: Dict[str, int] = {}
     considered = 0
     ignored = 0
     ignored_runs: List[str] = []
@@ -573,8 +598,18 @@ def evidence_from_pair_records(
             number = _number(value)
             if number is None:
                 continue
+            # 同一个证据键可能由多个 metric 口径给出（如 cz_gate_fidelity_avg 与
+            # cz_fidelity）：按 PAIR_METRIC_PRIORITY 取更可信的那个；同优先级时
+            # 仍是"后完成的 run 覆盖"。
+            priority = PAIR_METRIC_PRIORITY.get(str(key), 0)
+            current = evidence_priority.get(mapped)
+            if current is not None and priority < current:
+                continue
             evidence[mapped] = number
-            sources[mapped] = dict(source)
+            evidence_priority[mapped] = priority
+            entry_source = dict(source)
+            entry_source["metric"] = str(key)
+            sources[mapped] = entry_source
         if set(fns) & set(ZPA_FUNCTIONS):
             evidence["zpa_point"] = True
             sources["zpa_point"] = dict(source)

@@ -1104,11 +1104,31 @@ class QuantumService(BaseService):
         )
 
     def _merge_drill_pair(self, qubits: List[str], evidence, sources):
-        """pair：把两个比特各自名下的演练证据都并进来（同 key 先到先得，标清来自哪个比特）。"""
+        """pair：先并 pair 命名空间（"q0+q1"）的演练证据，再并两个比特各自名下的。
+
+        pair 级的证据（cphase / cz_leakage / cz_gate_fidelity 等）只有写在 pair
+        命名空间下才对得上 pair 口径，所以优先取；单比特命名空间下的同名键只
+        在 pair 命名空间没有该键时才补位（同 key 先到先得，标清来自哪个比特）。
+        """
         from services.common.state_evidence import merge_drill_evidence
+        from services.common.pair_state import pair_name
 
         values: Dict[str, Any] = {}
         drill_sources: Dict[str, Any] = {}
+
+        pair_scope = pair_name(qubits) if qubits else ""
+        if pair_scope:
+            drill = self._drill_evidence(pair_scope)
+            for key, value in (drill.get("values") or {}).items():
+                if key in values:
+                    continue
+                values[key] = value
+                meta = dict((drill.get("sources") or {}).get(key) or {})
+                meta.setdefault("source", "manual")
+                meta["scope"] = "pair"
+                meta["pair"] = pair_scope
+                drill_sources[key] = meta
+
         for qubit in qubits:
             drill = self._drill_evidence(qubit)
             for key, value in (drill.get("values") or {}).items():
@@ -1117,6 +1137,7 @@ class QuantumService(BaseService):
                 values[key] = value
                 meta = dict((drill.get("sources") or {}).get(key) or {})
                 meta.setdefault("source", "manual")
+                meta["scope"] = "qubit"
                 meta["qubit"] = str(qubit)
                 drill_sources[key] = meta
         if not values:
