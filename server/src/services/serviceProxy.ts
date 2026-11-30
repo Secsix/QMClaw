@@ -367,13 +367,15 @@ export function createServiceProxy() {
   });
 
   proxy.get('/quantum/demo/scenario/status', async (req, res) => {
+    // query 必须是字符串（proxyToService 只拼 path，不会自动带浏览器的 search）。
+    const query = new URLSearchParams(req.query as Record<string, string>).toString();
     const result = await proxyToService(
       'quantum',
       '/demo/scenario/status',
       'GET',
       undefined,
       undefined,
-      req.query as Record<string, unknown>
+      query
     );
     res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
   });
