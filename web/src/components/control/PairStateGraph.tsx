@@ -37,7 +37,11 @@ const STATE_SHORT: Record<string, string> = {
 
 export function PairStateGraph({ table, state, pairLabel }: Props) {
   const states = table?.states ?? [];
-  const current = state?.state ?? null;
+  // 后端返回的 state 是对象（{ state, description, next_action, … }），
+  // 早先按字符串读，所以 states.indexOf 永远是 -1，状态图不亮。
+  const detail = state?.state;
+  const current =
+    typeof detail === "string" ? detail : (detail?.state ?? null);
   const currentIndex = current ? states.indexOf(current) : -1;
   const prereq = state?.prerequisites;
 
@@ -100,7 +104,12 @@ export function PairStateGraph({ table, state, pairLabel }: Props) {
         ))}
         <div className="qm-pair-meta-row">
           <dt>下一步</dt>
-          <dd>{state?.next_action ?? table?.next_action?.[current ?? ""] ?? "—"}</dd>
+          <dd>
+            {(typeof detail === "string" ? undefined : detail?.next_action) ??
+              state?.next_action ??
+              table?.next_action?.[current ?? ""] ??
+              "—"}
+          </dd>
         </div>
       </dl>
 

@@ -42,6 +42,17 @@ WORKFLOW_HTTP_TIMEOUT = 60.0
 WORKFLOW_WAIT_TIMEOUT = 180.0
 #: CZ 模拟的相位扫描点数（与 state_machine.json 的 CZ 边参数一致）
 CZ_PHASE_POINTS = 9
+#: 单比特阶段的 QWF 函数 → qiskit 模拟后端的实验 kind。
+#: 演练阶段除了走 workflow dryRun（换指标、留运行记录），还要另跑一次同族模拟实验
+#: 出图；dryRun 只给合成指标、不出图，所以图的来源是这个映射。
+SIM_KIND_BY_FN: Dict[str, str] = {
+    "sq.spectroscopy": "spectroscopy",
+    "sq.piamp": "piamp",
+    "sq.iqraw": "iqraw",
+    "sq.t1": "t1",
+    "sq.ramsey_df": "ramsey_df",
+    "sq.xeb": "xeb",
+}
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
@@ -215,13 +226,19 @@ def write_evidence(
 
 
 def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
-    """单比特阶段：提交 QWF（dryRun 演练）→ 换算指标 → 写演练证据。"""
+    """单比特阶段：提交 QWF（dryRun 演练）→ 换算指标 → 写演练证据。
+
+    另外在同一阶段用 qiskit 模拟后端跑一遍同族实验取图（dryRun 不出图）。
+    """
+    from .experiments import ExperimentRequest, run_experiment
+
     qubit = stage["qubits"][0]
     mode = job["params"]["mode"]
     notes: List[str] = []
     metrics: Dict[str, Any] = {}
     workflow_id: Optional[str] = None
     run_status: Optional[str] = None
+    plot_path: Optional[str] = None
 
     if mode == "run":
         try:
@@ -246,6 +263,35 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
     else:
         notes.append("script 模式：不提交 QWF，直接用脚本口径证据")
 
+    # 演练阶段还要出图：workflow dryRun 只给合成指标、不出图（上游门面在 vendor 里改不动），
+    # 所以同一个实验再在本进程用 qiskit 模拟后端跑一遍取图。图是模拟数据，不是台账实测。
+    sim_metrics: Dict[str, Any] = {}
+    kind = SIM_KIND_BY_FN.get(str(stage.get("fn") or ""))
+    if kind:
+        try:
+            request = ExperimentRequest(
+                kind=kind,
+                qubits=(qubit,),
+                params={},
+                do_plot=False,
+                report_dataset=False,
+            )
+            outcome = run_experiment(service, request, backend="qiskit")
+            result = outcome["result"] if isinstance(outcome, dict) else outcome
+            if result.ok:
+                plot_path = result.plot_path
+                sim_metrics = dict(result.metrics or {})
+                notes.append(f"同族模拟实验 {kind} 已出图（qiskit 模拟，不是台账实测）")
+            else:
+                notes.append(f"模拟实验 {kind} 未成功：{result.error or result.status}")
+        except Exception as exc:  # noqa: BLE001 —— 出图失败不该让整条演示挂掉
+            notes.append(f"模拟实验 {kind} 未成功：{exc}")
+
+    # dryRun 没给出可换算的指标时，退回同族模拟实验的指标（口径仍是模拟值）
+    if not metrics and sim_metrics:
+        metrics = dict(sim_metrics)
+        notes.append("workflow 演练没有给出指标，改用同族模拟实验的指标换算")
+
     evidence, ev_notes = decide_evidence(stage, metrics)
     notes.extend(ev_notes)
     source = "demo" if mode == "run" else "script"
@@ -265,6 +311,8 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         "evidence_write": written,
         "notes": notes,
         "metrics": metrics,
+        "sim_metrics": sim_metrics,
+        "plot_path": plot_path,
         "workflow_id": workflow_id,
         "run_status": run_status,
     }
@@ -280,6 +328,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
     notes: List[str] = []
     metrics: Dict[str, Any] = {}
     source = "sim"
+    plot_path: Optional[str] = None
 
     if probe == "zpa":
         # 模拟后端没有 DCZ 零点扫描（cz_nodes），按脚本口径标记，不假装测过
@@ -301,6 +350,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
         if not result.ok:
             raise RuntimeError(f"CZ 模拟执行失败：{result.error or result.status}")
         metrics = dict(result.metrics or {})
+        plot_path = result.plot_path
         run_id = result.run_id
         derived, derived_notes = _to_evidence(metrics)
         notes.extend(derived_notes)
@@ -327,6 +377,8 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
         "evidence_write": written,
         "notes": notes,
         "metrics": metrics,
+        "sim_metrics": metrics if source == "sim" else {},
+        "plot_path": plot_path,
         "workflow_id": None,
         "run_status": "qiskit_completed" if probe != "zpa" else None,
     }

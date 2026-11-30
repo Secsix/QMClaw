@@ -1,6 +1,6 @@
 "use client";
 
-import { DemoJob } from "@/lib/controlApi";
+import { DemoJob, controlApi } from "@/lib/controlApi";
 
 /**
  * 「单比特 → CZ」演示进度。
@@ -73,6 +73,23 @@ export function DemoProgress({ job, error }: Props) {
               </span>
             ) : null}
             {s.error ? <span className="qm-demo-stage-err">{s.error}</span> : null}
+            {s.plot_path ? (
+              <a
+                className="qm-demo-shot"
+                href={controlApi.plotUrl(s.plot_path)}
+                target="_blank"
+                rel="noreferrer"
+                title="本阶段的实验图像（模拟数据，点击看大图）"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  className="qm-demo-shot-img"
+                  src={controlApi.plotUrl(s.plot_path)}
+                  alt={`${s.title ?? "阶段"} 实验图像`}
+                />
+                <span className="qm-demo-shot-cap">实验图像（模拟）</span>
+              </a>
+            ) : null}
           </li>
         ))}
       </ol>

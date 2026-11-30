@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { LegacyJob, QuantumJob, WorkflowRun } from "@/lib/controlApi";
+import { DemoJob, LegacyJob, QuantumJob, WorkflowRun } from "@/lib/controlApi";
 import { controlApi } from "@/lib/controlApi";
 
 /**
@@ -26,6 +26,8 @@ interface Props {
   legacyJobs: LegacyJob[];
   /** 当前这次工作流运行（含逐节点 output.plotPath）。 */
   run?: WorkflowRun | null;
+  /** 「单比特 → CZ」演示作业（每阶段自带 plot_path）。 */
+  demoJob?: DemoJob | null;
 }
 
 interface NodePlot {
@@ -122,6 +124,7 @@ export default function LiveExperimentPanel({
   quantumJobs,
   legacyJobs,
   run,
+  demoJob,
 }: Props) {
   const runningLegacy = useMemo(
     () => orderJobs(legacyJobs).filter((j) => RUNNING.includes((j.status || "").toLowerCase())),
@@ -165,6 +168,23 @@ export default function LiveExperimentPanel({
     }
     return out;
   }, [run]);
+
+  // 演示作业的每一步图像：workflow dryRun 不出图，这些图来自同族 qiskit 模拟实验
+  const demoPlots = useMemo<NodePlot[]>(() => {
+    const out: NodePlot[] = [];
+    for (const stage of demoJob?.stages ?? []) {
+      const path = stage.plot_path;
+      if (!path) continue;
+      out.push({
+        nodeId: `阶段 ${stage.index ?? "?"}`,
+        nodeType: stage.title ?? stage.scope ?? "演示阶段",
+        status: stage.status ?? "done",
+        path,
+        src: controlApi.plotUrl(path),
+      });
+    }
+    return out;
+  }, [demoJob]);
 
   // 点击放大：Esc 关闭（面板在窄侧栏里，键盘退出比找按钮快）
   const [zoom, setZoom] = useState<NodePlot | null>(null);
@@ -235,6 +255,53 @@ export default function LiveExperimentPanel({
           }
         />
       </div>
+
+      {/* 演示作业的逐步图像：workflow dryRun 不出图，这里是同族模拟实验出的图 */}
+      {demoPlots.length > 0 && (
+        <div className="qm-span-all">
+          <JobCard
+            title="演示阶段图"
+            badge={`${demoPlots.length} 张`}
+            accent="var(--qm-accent)"
+            meta={[
+              demoJob?.job_id ? `作业 ${demoJob.job_id}` : "",
+              demoJob?.params?.qubits
+                ? `比特 ${demoJob.params.qubits.join(" + ")}`
+                : "",
+              "模拟数据，不是台账实测",
+            ].filter(Boolean)}
+            body={
+              <div
+                className="qm-plot-grid"
+                data-single={demoPlots.length === 1 ? "true" : "false"}
+              >
+                {demoPlots.map((plot) => (
+                  <button
+                    key={`demo-${plot.nodeId}-${plot.path}`}
+                    type="button"
+                    className="qm-plot-cell"
+                    onClick={() => setZoom(plot)}
+                    title={`${plot.nodeId} · ${plot.nodeType} · ${plot.status}\n${plot.path}\n（点击放大）`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={plot.src}
+                      alt={`${plot.nodeId} 实验结果图`}
+                      className="qm-plot-img"
+                      style={{
+                        maxHeight: demoPlots.length === 1 ? 560 : 340,
+                      }}
+                    />
+                    <span className="qm-plot-cap">
+                      {plot.nodeId} · {plot.nodeType} · {plot.status}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            }
+          />
+        </div>
+      )}
 
       {/* 当前正在运行 */}
       <JobCard

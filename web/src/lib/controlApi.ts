@@ -352,10 +352,27 @@ export interface PairPrerequisite {
   per_qubit?: Array<{ qubit: string; state?: string; state_index?: number; ok?: boolean }>;
 }
 
+/**
+ * pair 状态里的状态体。
+ *
+ * 后端 `state` 是一个对象（`state` / `state_index` / `description` / `next_action` /
+ * `reasons` / `missing` / `metrics`），不是字符串；早期前端按字符串读，
+ * 所以状态图一直不亮。
+ */
+export interface PairStateDetail {
+  state?: string;
+  state_index?: number;
+  description?: string;
+  next_action?: string;
+  reasons?: string[];
+  missing?: string[];
+  metrics?: Record<string, number>;
+}
+
 /** pair 状态（`/api/quantum/qubit/pair/state` 的返回）。 */
 export interface PairState {
   success?: boolean;
-  state?: string;
+  state?: PairStateDetail;
   description?: string;
   next_action?: string;
   prerequisites?: PairPrerequisite;
@@ -385,6 +402,8 @@ export interface DemoStage {
   error?: string;
   workflow_id?: string | null;
   run_status?: string | null;
+  /** 本阶段产出的图像路径（相对 /plots/… 或绝对路径），模拟数据。 */
+  plot_path?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
 }

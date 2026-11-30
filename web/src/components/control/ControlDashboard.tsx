@@ -39,6 +39,19 @@ function scopeBasis(info: ScopeSummary | undefined): string {
   return info.source === "structure" ? "结构表默认" : "";
 }
 
+/**
+ * 运行记录的起始时间。
+ *
+ * 后端给的是 UTC ISO 串（`2026-11-30T09:00:00.000Z`），早先直接截字符串，
+ * 显示出来比本地时间差 8 小时；这里先解析再按本地时区显示。
+ */
+function runClock(value: string | undefined): string {
+  if (!value) return "";
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return String(value).slice(11, 19);
+  return new Date(parsed).toLocaleTimeString("zh-CN", { hour12: false });
+}
+
 /** 鼠标悬停时看完整依据。 */
 function scopeTitle(info: ScopeSummary): string {
   const parts = [info.label ?? info.scope];
@@ -156,6 +169,7 @@ export default function ControlDashboard() {
           quantumJobs={data.quantumJobs}
           legacyJobs={data.legacyJobs}
           run={data.activeRun}
+          demoJob={data.demoJob}
         />
       ),
     },
@@ -180,9 +194,7 @@ export default function ControlDashboard() {
                   {r.workflowName || r.workflowId}
                 </span>
                 <span className="qm-run-meta">{(r.nodes ?? []).length} 节点</span>
-                <span className="qm-run-time">
-                  {r.startedAt ? String(r.startedAt).slice(11, 19) : ""}
-                </span>
+                <span className="qm-run-time">{runClock(r.startedAt)}</span>
               </div>
             );
           })}

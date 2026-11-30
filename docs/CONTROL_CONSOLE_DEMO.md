@@ -241,8 +241,20 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
    下面一行元信息给当前状态的判据（缺什么证据、阈值多少）。
 2. **演示进度**（`DemoProgress`）：17 行，每行显示阶段标题、状态标记
    （✓ 完成 / ✗ 失败 / - 跳过 / … 进行中 / · 待跑）、来源标签（`demo` / `script` / `sim`）、
-   写入的证据值；最下面是终态（两个比特的终态 + pair 的终态）。
+   写入的证据值，以及该阶段的**实验图像缩略图**（点击看大图）；最下面是终态（两个比特的终态 + pair 的终态）。
+3. **实验动态卡**（`LiveExperimentPanel`）：除工作流节点图外，多一块「演示阶段图」，
+   按阶段顺序铺开演示跑出来的每一张图。
 3. **单比特那 12 段**在 `qubit` scope 的状态转移图上照样看得见（两个比特各一份）。
+
+### 7.5.1 图像从哪来（别当成台账实测）
+
+演示每一步的图**不是** workflow dryRun 出的 —— dryRun 只给合成指标、不出图，
+上游 dry-run 门面在 `vendor/OpenQWF` 里改不动。所以每个单比特阶段会在同一进程里
+**另跑一次同族 qiskit 模拟实验**（`demo_runner.SIM_KIND_BY_FN`：`sq.spectroscopy`→`spectroscopy`、
+`sq.piamp`→`piamp`、`sq.iqraw`→`iqraw`、`sq.t1`→`t1`、`sq.ramsey_df`→`ramsey_df`、`sq.xeb`→`xeb`），
+用它产出的 `plot_path` 作为该阶段的图；CZ 阶段的图直接取 `cz.dcz` 的 `plot_path`。
+
+因此图与指标都是**模拟数据**，界面上标「实验图像（模拟）」，汇报时不能当台账数据说。
 
 ### 7.6 验收命令
 
