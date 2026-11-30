@@ -451,9 +451,16 @@ class TestPairServerHandlers(unittest.TestCase):
 
     def _call(self, handler, payload, records=None):
         service = self._service()
+        # 台账记录与演练证据库都要隔离：本机跑过控制台演示后，
+        # server/data/state_ledger/evidence.json 里会留下演练证据，
+        # 直接读会把 pair 状态推成 gate_verified，用例就不再测"没有证据"这条路径。
+        empty_drill = {"values": {}, "sources": {}, "entries": [], "available": True}
         with mock.patch(
             "services.common.runrecord.RunRecordWriter.list_records",
             return_value=list(records or []),
+        ), mock.patch(
+            "services.quantum_service.server.QuantumService._drill_evidence",
+            return_value=dict(empty_drill),
         ):
             return handler(payload)
 

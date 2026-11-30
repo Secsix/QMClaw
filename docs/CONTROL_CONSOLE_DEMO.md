@@ -146,3 +146,123 @@ cd "web" && npx tsc --noEmit -p tsconfig.json
 - 不改真机写闸门默认值（`allow_execute` / `allow_set_params` 仍为 `false`）；
 - 不改 `vendor/openqwf/`（DSL 上游仓）；`services/common/qubit_state.py` 的判定口径不动；
 - 服务启停由人操作（:3002 Express、:3003 quantum、:3008 workflow、:8081 Next）。
+
+---
+
+## 7. 单比特 → CZ 双比特全流程演示
+
+§3 的单比特演示是**一个比特、六个阶段**。这一节是**两个比特走完单比特六态，再走 CZ 五态**，
+控制台上一键起作业、边跑边看进度。
+
+### 7.1 一句话跑通
+
+```bash
+cd "server"
+python tools/demo_control_console.py --scope pair --qubits q0,q1 --coupler c2
+```
+
+然后打开 <http://localhost:8081/control>，切到 **「双比特 CZ」** scope：
+左边是 CZ 状态链（`pair_ready → cz_point_found → phase_locked → frame_corrected → leakage_bounded → gate_verified`），
+右边是演示进度（17 个阶段逐条显示状态、证据来源标签、写入的证据值）。
+
+也可以从控制台右上角的 **「演示：单比特 → CZ」** 按钮起同一个作业（按钮在比特下拉旁边，
+多两个下拉：第二比特、耦合器）。
+
+### 7.2 端点
+
+| 方法 | 路径 | 作用 |
+|------|------|------|
+| POST | `/demo/scenario` | 起一个演示作业（后台线程跑），返回 `job_id` 与阶段数 |
+| GET | `/demo/scenario/status` | 取作业进度；带 `job_id` 取指定作业，不带取最近一个 |
+
+网关前缀 `/api`（Express :3002）：`/api/quantum/demo/scenario`、`/api/quantum/demo/scenario/status`。
+
+```bash
+# 起作业（17 个阶段：12 单比特 + 5 CZ）
+curl -s -X POST http://localhost:3002/api/quantum/demo/scenario \
+  -H 'Content-Type: application/json' \
+  -d '{"qubits":["q0","q1"],"coupler":"c2","mode":"run","stages":"all"}'
+
+# 看进度
+curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_20261130_161500_1234"
+```
+
+请求参数：
+
+| 字段 | 取值 | 缺省 |
+|------|------|------|
+| `qubits` | 两个比特名，如 `["q0","q1"]` | `["q0","q1"]` |
+| `coupler` | 耦合器名 | `c2` |
+| `mode` | `run`（跑模拟并按真实 metrics 换算）/ `script`（全脚本口径） | `run` |
+| `stages` | `all` / `single`（只跑单比特 12 段）/ `cz`（只跑 CZ 5 段） | `all` |
+
+作业报告落盘 `server/data/demo_reports/<job_id>.json`（进程内也缓存；进程重启后仍可从盘上读回）。
+
+### 7.3 剧本（17 阶段）
+
+剧本唯一真源是 `server/services/common/demo_scenario.py`，服务端与 CLI 共用同一份定义。
+
+**单比特部分（12 段 = 6 阶段 × 2 比特）**：每个比特按 §3 的六阶段跑一遍
+（`sq.spectroscopy` → `sq.piamp` → `sq.iqraw` → `sq.t1` → `sq.ramsey_df` → `sq.xeb`），
+证据写在**各自比特名下**（`q0` / `q1`），这决定 CZ 的前置条件是否满足。
+
+**CZ 部分（5 段，跑在 `q0+q1` 这一对命名空间下）**：
+
+| 阶段 | 实验 | 写入的证据 | 目标状态 | 来源 |
+|------|------|-----------|----------|------|
+| CZ 零点扫描（DCZ） | `cz.dcz(probe=zpa)` | `zpa_point: true` | `cz_point_found` | `script` |
+| CZ 相位标定 | `cz.dcz(probe=phase)` | `cphase` | `phase_locked` | `sim` |
+| CZ 框架校正 | `cz.dcz(probe=frame)` | `frame_residual_rad` | `frame_corrected` | `sim` |
+| CZ 泄漏检查 | `cz.dcz(probe=leakage)` | `cz_leakage` | `leakage_bounded` | `sim` |
+| CZ 门保真度 | `cz.dcz(probe=fidelity)` | `cz_gate_fidelity` | `gate_verified` | `sim` |
+
+### 7.4 证据来源标注（`demo` / `script` / `sim`）
+
+演示证据写在 `source` 上，控制台进度列表会把它显示成一个小标签。**三种来源含义不同**：
+
+| 标签 | 含义 |
+|------|------|
+| `demo` | 跑了模拟实验，证据值来自本次运行的 metrics 换算 |
+| `script` | 没跑（或跑不了），证据值是脚本口径的演示值 |
+| `sim` | CZ 阶段的模拟结果（qiskit 后端，`cz.dcz` 的各项探针） |
+
+**为什么 CZ 零点扫描是 `script`**：`probe=zpa` 需要真机 DCZ 零点扫描节点（`cz_nodes`），
+模拟后端不提供，会直接报错。因此这一段按脚本口径标记 `zpa_point`，
+其余四段是真跑模拟得到的值（相位、框架残差、泄漏、门保真度）。
+
+判定口径仍然由 `config/lab_criteria.json` 管：
+`cphase` 目标 π（容差 0.05 rad）、`cz_leakage` 上限 0.01、`cz_gate_fidelity` 下限 0.98。
+`pair` 状态链是**逐级解锁**的：前置不满足（两个比特没到 `amp_calibrated`）就停在 `pair_ready`；
+`zpa_point` 缺失、`cphase` 不达标、框架残差超差、泄漏超标、保真度不达标，逐级卡住。
+
+### 7.5 页面上看什么
+
+1. **双比特 CZ 状态链**（`PairStateGraph`）：六态单链，当前态高亮，已过的态打勾，没到的灰着；
+   下面一行元信息给当前状态的判据（缺什么证据、阈值多少）。
+2. **演示进度**（`DemoProgress`）：17 行，每行显示阶段标题、状态标记
+   （✓ 完成 / ✗ 失败 / - 跳过 / … 进行中 / · 待跑）、来源标签（`demo` / `script` / `sim`）、
+   写入的证据值；最下面是终态（两个比特的终态 + pair 的终态）。
+3. **单比特那 12 段**在 `qubit` scope 的状态转移图上照样看得见（两个比特各一份）。
+
+### 7.6 验收命令
+
+```bash
+cd "server"
+python -m pytest tests/test_demo_scenario.py tests/test_demo_stages.py -q
+# 端到端（需要 :3003 quantum 与 :3008 workflow 在跑）
+python tools/demo_control_console.py --scope pair --qubits q0,q1 --coupler c2 --stages cz
+```
+
+前端类型检查：
+
+```bash
+cd "web" && npx tsc --noEmit -p tsconfig.json
+```
+
+### 7.7 边界与红线
+
+- **CZ 一律 `source=sim`**：演示里的 CZ 结论来自 qiskit 模拟，不是真机实测，汇报时不能当台账数据说；
+- `probe=zpa` 不做假模拟：模拟后端给不了 DCZ 零点，就明写 `script`，不编一个数；
+- 演练证据同样带 TTL（默认 8 小时），正式结论前要 `POST /qubit/evidence/reset` 清掉；
+- 不改真机写闸门默认值，不改 `vendor/openqwf/`，不改 `services/common/pair_state.py` 的判定口径；
+- 服务启停由人操作（:3002 Express、:3003 quantum、:3008 workflow、:8081 Next）。
