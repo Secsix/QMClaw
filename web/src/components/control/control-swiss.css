@@ -301,6 +301,27 @@ html[data-qm-theme="light"] .qm-control-root {
   color: var(--qm-text-mute);
 }
 
+/* 复选框字段（演练前重置）：与下拉/输入同一排，不抢视觉 */
+.qm-field-check {
+  cursor: pointer;
+}
+
+.qm-checkbox {
+  appearance: none;
+  width: 0.85rem;
+  height: 0.85rem;
+  margin: 0;
+  border: 1px solid var(--qm-border-strong);
+  border-radius: 0;
+  background-color: var(--qm-panel);
+  cursor: pointer;
+}
+
+.qm-checkbox:checked {
+  background-color: var(--qm-accent);
+  border-color: var(--qm-accent);
+}
+
 .qm-select {
   appearance: none;
   border: 1px solid var(--qm-border-strong);
@@ -1170,6 +1191,38 @@ html[data-qm-theme="light"] .qm-control-root {
 
 .qm-demo-stage-src[data-src="script"] {
   border-color: var(--qm-border-strong);
+}
+
+/* 降级徽标：本阶段缺证据键 / 指标没出来 */
+.qm-demo-degraded {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-warn);
+  color: var(--qm-warn);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+/* 缺失证据键：缺就是缺，不补值 */
+.qm-demo-missing {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-err);
+  color: var(--qm-err);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+/* dryRun 合成指标注脚：只作流程图/运行记录，不是状态机证据 */
+.qm-demo-workflow-note {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+/* 本阶段跑完后的状态快照（状态图一步步走的痕迹） */
+.qm-demo-state-after {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-accent);
 }
 
 .qm-demo-final {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import ControlCardGrid, { type ControlCardContent } from "@/components/control/ControlCardGrid";
 import ControlHeader from "@/components/control/ControlHeader";
@@ -69,6 +69,8 @@ function scopeTitle(info: ScopeSummary): string {
 export default function ControlDashboard() {
   const data = useControlData();
   const layout = useControlLayout();
+  // 演练前是否重置演练证据（默认开）：状态图从 unknown 重新演一遍。
+  const [demoResetBeforeRun, setDemoResetBeforeRun] = useState(true);
 
   const runStatus = useMemo(() => {
     const s = String(data.activeRun?.status ?? "").toLowerCase();
@@ -83,8 +85,8 @@ export default function ControlDashboard() {
   );
 
   const handleStartDemo = useCallback(() => {
-    void data.startDemo();
-  }, [data]);
+    void data.startDemo({ reset_before_run: demoResetBeforeRun });
+  }, [data, demoResetBeforeRun]);
 
   const enabledScopes = useMemo(
     () => data.scopes.filter((s) => s.enabled),
@@ -223,6 +225,8 @@ export default function ControlDashboard() {
         onChangeCoupler={data.setCoupler}
         onStartDemo={handleStartDemo}
         demoRunning={data.demoJob?.status === "running"}
+        demoResetBeforeRun={demoResetBeforeRun}
+        onChangeDemoResetBeforeRun={setDemoResetBeforeRun}
       />
 
       <main className="qm-control-main">

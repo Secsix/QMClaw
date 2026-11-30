@@ -56,6 +56,7 @@ export function DemoProgress({ job, error }: Props) {
         <p className="qm-demo-params">
           {(job.params.qubits ?? []).join(" + ")} · 耦合器 {job.params.coupler ?? "—"} ·{" "}
           {job.params.mode === "script" ? "脚本口径" : "工作流编排（dryRun）"}
+          {job.params.reset_before_run === false ? " · 未重置演练证据" : " · 已重置演练证据"}
         </p>
       ) : null}
 
@@ -70,6 +71,34 @@ export function DemoProgress({ job, error }: Props) {
             {s.evidence_source ? (
               <span className="qm-demo-stage-src" title="证据来源（模拟/脚本值不是台账实测）">
                 {s.evidence_source}
+              </span>
+            ) : null}
+            {s.degraded ? (
+              <span className="qm-demo-degraded" title="本阶段缺证据键或指标没出来：状态会停在真实位置，不补值">
+                降级
+              </span>
+            ) : null}
+            {s.evidence_missing && s.evidence_missing.length > 0 ? (
+              <span className="qm-demo-missing" title="缺就是缺：这些键没有换算出来，不补值">
+                缺 {s.evidence_missing.join(" / ")}
+              </span>
+            ) : null}
+            {s.workflow_metrics && Object.keys(s.workflow_metrics).length > 0 ? (
+              <span
+                className="qm-demo-workflow-note"
+                title="dryRun 流程图的合成指标：只作流程图/运行记录，不是状态机证据"
+              >
+                dryRun 合成值 {Object.entries(s.workflow_metrics).map(([k, v]) => `${k}=${v}`).join(" ")}
+              </span>
+            ) : null}
+            {s.state_after ? (
+              <span className="qm-demo-state-after" title="本阶段跑完后的状态快照">
+                {s.state_after.qubits
+                  ? Object.entries(s.state_after.qubits)
+                      .map(([q, v]) => `${q}→${v.state ?? "—"}`)
+                      .join(" ")
+                  : null}
+                {s.state_after.pair ? ` · pair→${s.state_after.pair.state ?? "—"}` : null}
               </span>
             ) : null}
             {s.error ? <span className="qm-demo-stage-err">{s.error}</span> : null}

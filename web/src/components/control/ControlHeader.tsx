@@ -22,6 +22,9 @@ interface Props {
   /** 启动「单比特 → CZ」演示。 */
   onStartDemo?: () => void;
   demoRunning?: boolean;
+  /** 演练前是否重置演练证据（默认开）：状态图从 unknown 重新演一遍。 */
+  demoResetBeforeRun?: boolean;
+  onChangeDemoResetBeforeRun?: (value: boolean) => void;
 }
 
 /**
@@ -45,6 +48,8 @@ export default function ControlHeader({
   onChangeCoupler,
   onStartDemo,
   demoRunning = false,
+  demoResetBeforeRun = true,
+  onChangeDemoResetBeforeRun,
 }: Props) {
   const state = error ? "error" : status === "running" ? "running" : "idle";
   const stateColor =
@@ -132,6 +137,18 @@ export default function ControlHeader({
               size={4}
               onChange={(e) => onChangeCoupler?.(e.target.value)}
             />
+          </label>
+        ) : null}
+
+        {onStartDemo ? (
+          <label className="qm-field qm-field-check" title="演练前清空演练通道的证据（不碰台账），让状态图从 unknown 重新演一遍">
+            <input
+              type="checkbox"
+              className="qm-checkbox"
+              checked={demoResetBeforeRun}
+              onChange={(e) => onChangeDemoResetBeforeRun?.(e.target.checked)}
+            />
+            <span className="qm-field-label">演练前重置</span>
           </label>
         ) : null}
 

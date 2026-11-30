@@ -65,6 +65,8 @@ export interface ControlData {
     coupler?: string;
     mode?: "run" | "script";
     stages?: "all" | "single" | "cz";
+    /** 演练前重置演练证据（默认 true），让状态图从 unknown 重新演。 */
+    reset_before_run?: boolean;
   }) => Promise<void>;
   quantumJobs: QuantumJob[];
   legacyJobs: LegacyJob[];
@@ -214,9 +216,10 @@ export function useControlData(): ControlData {
     };
   }, [selectedQubit, currentScope]);
 
-  // 双比特状态：只有看 pair 图时才有意义，别的 scope 不拉。
+  // 双比特状态：看 pair 图时拉；演示作业在跑的时候也拉（状态图要跟着演练动）。
+  const demoRunning = demoJob?.status === "running";
   useEffect(() => {
-    if (currentScope !== "pair") {
+    if (currentScope !== "pair" && !demoRunning) {
       setPairState(null);
       return;
     }
@@ -241,7 +244,7 @@ export function useControlData(): ControlData {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [selectedQubit, secondQubit, currentScope]);
+  }, [selectedQubit, secondQubit, currentScope, demoRunning]);
 
   // 演示作业：running 时按 1.5 秒轮询，跑完就停。
   useEffect(() => {
@@ -269,6 +272,7 @@ export function useControlData(): ControlData {
       coupler?: string;
       mode?: "run" | "script";
       stages?: "all" | "single" | "cz";
+      reset_before_run?: boolean;
     }) => {
       const qubits =
         options?.qubits ?? [selectedQubit, secondQubit].filter(Boolean);
@@ -277,6 +281,8 @@ export function useControlData(): ControlData {
         coupler: options?.coupler ?? coupler,
         mode: options?.mode ?? "run",
         stages: options?.stages ?? "all",
+        // 演练前重置演练证据（只清演练通道，不碰台账）：状态图从 unknown 重演。
+        reset_before_run: options?.reset_before_run ?? true,
       };
       setDemoError(null);
       try {

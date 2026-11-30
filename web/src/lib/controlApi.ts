@@ -404,6 +404,22 @@ export interface DemoStage {
   run_status?: string | null;
   /** 本阶段产出的图像路径（相对 /plots/… 或绝对路径），模拟数据。 */
   plot_path?: string | null;
+  /**
+   * 本阶段跑完后的状态快照（比特状态 + pair 状态）。
+   *
+   * 有了它，状态图才是"看着一步步走"的，而不是最后才动一次。
+   */
+  state_after?: {
+    qubits?: Record<string, { state?: string; ok?: boolean; error?: string }>;
+    pair?: { state?: string; ok?: boolean; prerequisites?: PairPrerequisite; error?: string };
+    error?: string;
+  };
+  /** 本次运行换算不出 wanted_evidence 的键（缺就是缺，不补值）。 */
+  evidence_missing?: string[];
+  /** 本阶段降级（缺证据键 / 指标没出来）。 */
+  degraded?: boolean;
+  /** dryRun 流程图的合成指标（只作流程图/运行记录，不作状态机证据）。 */
+  workflow_metrics?: Record<string, number>;
   started_at?: string | null;
   finished_at?: string | null;
 }
@@ -419,6 +435,8 @@ export interface DemoJob {
     mode?: string;
     stages?: string;
     ttl_s?: number;
+    /** 演练前是否清空演练证据通道（默认 true；只清演练通道，不碰台账）。 */
+    reset_before_run?: boolean;
   };
   plan_labels?: string[];
   stages?: DemoStage[];
@@ -561,6 +579,8 @@ export const controlApi = {
     coupler?: string;
     mode?: "run" | "script";
     stages?: "all" | "single" | "cz";
+    /** 演练前重置演练证据（默认 true）：让状态图从 unknown 重新演一遍。 */
+    reset_before_run?: boolean;
   }) => postJson<DemoScenarioStart>("/api/quantum/demo/scenario", payload),
 
   /** 读演示作业进度（不传 job_id 就取最近一个）。 */

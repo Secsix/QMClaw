@@ -195,6 +195,12 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 | `coupler` | 耦合器名 | `c2` |
 | `mode` | `run`（跑模拟并按真实 metrics 换算）/ `script`（全脚本口径） | `run` |
 | `stages` | `all` / `single`（只跑单比特 12 段）/ `cz`（只跑 CZ 5 段） | `all` |
+| `reset_before_run` | `true` / `false`：起作业前是否清空演练通道的证据 | `true` |
+
+`reset_before_run=true` 只清**演练通道**（`evidence_store` 里 q0/q1 与 `q0+q1` 名下的条目，
+走 `POST /qubit/evidence/reset`），**不碰台账**（`data/run-records/*.json`）。
+不清的话上一轮的演练证据还在（TTL 8 小时、只补缺不重置），状态图一开始就停在终态，看着没动静。
+控制台右上角「演练前重置」复选框对应这个开关，默认勾选。
 
 作业报告落盘 `server/data/demo_reports/<job_id>.json`（进程内也缓存；进程重启后仍可从盘上读回）。
 
@@ -210,7 +216,7 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 
 | 阶段 | 实验 | 写入的证据 | 目标状态 | 来源 |
 |------|------|-----------|----------|------|
-| CZ 零点扫描（DCZ） | `cz.dcz(probe=zpa)` | `zpa_point: true` | `cz_point_found` | `script` |
+| CZ 零点扫描（DCZ） | `cz.dcz(probe=zpa)` | `zpa_point: true`（+ `zpa_offset`） | `cz_point_found` | `sim` |
 | CZ 相位标定 | `cz.dcz(probe=phase)` | `cphase` | `phase_locked` | `sim` |
 | CZ 框架校正 | `cz.dcz(probe=frame)` | `frame_residual_rad` | `frame_corrected` | `sim` |
 | CZ 泄漏检查 | `cz.dcz(probe=leakage)` | `cz_leakage` | `leakage_bounded` | `sim` |
@@ -222,13 +228,21 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 
 | 标签 | 含义 |
 |------|------|
-| `demo` | 跑了模拟实验，证据值来自本次运行的 metrics 换算 |
-| `script` | 没跑（或跑不了），证据值是脚本口径的演示值 |
-| `sim` | CZ 阶段的模拟结果（qiskit 后端，`cz.dcz` 的各项探针） |
+| `demo` | 单比特阶段：跑了模拟实验，证据值来自本次 qiskit 实跑 metrics 的换算 |
+| `script` | 只有 `mode=script` 才会出现：没跑实验，证据值是脚本口径的演示值（**不是台账实测**） |
+| `sim` | CZ 阶段：qiskit 后端 `cz.dcz` 各探针的实跑结果 |
 
-**为什么 CZ 零点扫描是 `script`**：`probe=zpa` 需要真机 DCZ 零点扫描节点（`cz_nodes`），
-模拟后端不提供，会直接报错。因此这一段按脚本口径标记 `zpa_point`，
-其余四段是真跑模拟得到的值（相位、框架残差、泄漏、门保真度）。
+**指标只来自 qiskit 实跑**：`mode=run` 时，每一段的证据都取自**本进程实跑的 qiskit 模拟实验**
+的 metrics，再经 `services/common/metric_convert.py` 换算成状态机认的键。
+换算不出来的键**不补值**（`evidence_missing` 会写明缺哪些），状态就停在真实位置。
+workflow dryRun 的合成指标（上游 `vendor/OpenQWF/qwf/const.py` 里的 `FN_METRICS`）
+**只用来出流程图和运行记录**，不作为状态机证据（界面上标「dryRun 合成值」）。
+
+**CZ 零点扫描现在是 `sim`**：模拟后端新增了 `probe=zpa` 探针 ——
+扫耦合器相位旋钮，每点跑一条干涉序列实测条件相位 φ(u)，再由
+`services/quantum_service/cz_metrics.fit_zpa_working_point` 拟合工作点，
+给出 `zpa_point`（是否找到）与 `zpa_offset`（工作点偏移量，rad）。
+真机上同一段走 DCZ 零点扫描（`cz_nodes`），模拟侧是等价建模，**不是台账实测**。
 
 判定口径仍然由 `config/lab_criteria.json` 管：
 `cphase` 目标 π（容差 0.05 rad）、`cz_leakage` 上限 0.01、`cz_gate_fidelity` 下限 0.98。
@@ -241,7 +255,9 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
    下面一行元信息给当前状态的判据（缺什么证据、阈值多少）。
 2. **演示进度**（`DemoProgress`）：17 行，每行显示阶段标题、状态标记
    （✓ 完成 / ✗ 失败 / - 跳过 / … 进行中 / · 待跑）、来源标签（`demo` / `script` / `sim`）、
-   写入的证据值，以及该阶段的**实验图像缩略图**（点击看大图）；最下面是终态（两个比特的终态 + pair 的终态）。
+   写入的证据值、该阶段**跑完后的状态快照**（`q0→freq_locked · pair→cz_point_found`），
+   以及该阶段的**实验图像缩略图**（点击看大图）；最下面是终态（两个比特的终态 + pair 的终态）。
+   缺证据键的阶段会打「缺 xxx」红字 + 「降级」徽标 —— 缺就是缺，不补值，状态就停在真实位置。
 3. **实验动态卡**（`LiveExperimentPanel`）：除工作流节点图外，多一块「演示阶段图」，
    按阶段顺序铺开演示跑出来的每一张图。
 3. **单比特那 12 段**在 `qubit` scope 的状态转移图上照样看得见（两个比特各一份）。
@@ -253,6 +269,7 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 **另跑一次同族 qiskit 模拟实验**（`demo_runner.SIM_KIND_BY_FN`：`sq.spectroscopy`→`spectroscopy`、
 `sq.piamp`→`piamp`、`sq.iqraw`→`iqraw`、`sq.t1`→`t1`、`sq.ramsey_df`→`ramsey_df`、`sq.xeb`→`xeb`），
 用它产出的 `plot_path` 作为该阶段的图；CZ 阶段的图直接取 `cz.dcz` 的 `plot_path`。
+**证据指标也取自这同一次实跑**（workflow dryRun 的指标另存为 `workflow_metrics`，只留作流程图/运行记录）。
 
 因此图与指标都是**模拟数据**，界面上标「实验图像（模拟）」，汇报时不能当台账数据说。
 
@@ -260,7 +277,10 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 
 ```bash
 cd "server"
-python -m pytest tests/test_demo_scenario.py tests/test_demo_stages.py -q
+python -m pytest tests/test_demo_scenario.py tests/test_demo_metrics_source.py tests/test_cz_metrics.py -q
+python -m pytest tests/test_demo_stages.py -q
+# 需要 qiskit 的用例（本机 qiskit 环境无 pytest，用 unittest 跑）
+python -m unittest tests.test_qiskit_cz_and_single tests.test_demo_runner_plots -v
 # 端到端（需要 :3003 quantum 与 :3008 workflow 在跑）
 python tools/demo_control_console.py --scope pair --qubits q0,q1 --coupler c2 --stages cz
 ```
@@ -274,7 +294,9 @@ cd "web" && npx tsc --noEmit -p tsconfig.json
 ### 7.7 边界与红线
 
 - **CZ 一律 `source=sim`**：演示里的 CZ 结论来自 qiskit 模拟，不是真机实测，汇报时不能当台账数据说；
-- `probe=zpa` 不做假模拟：模拟后端给不了 DCZ 零点，就明写 `script`，不编一个数；
+- **指标不补值**：换算不出来的证据键不写进台账状态，阶段标记「降级」，状态停在真实位置；
+- **dryRun 合成值只作流程图**：workflow dryRun 的 `FN_METRICS` 不参与状态判定；
 - 演练证据同样带 TTL（默认 8 小时），正式结论前要 `POST /qubit/evidence/reset` 清掉；
+- `reset_before_run` 只清演练通道，不碰台账；
 - 不改真机写闸门默认值，不改 `vendor/openqwf/`，不改 `services/common/pair_state.py` 的判定口径；
 - 服务启停由人操作（:3002 Express、:3003 quantum、:3008 workflow、:8081 Next）。
