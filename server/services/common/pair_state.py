@@ -10,12 +10,16 @@
 阶段定位（BACKLOG O5 / 设计稿 §13 P4）：
 
 * **结构与判据层：可跑** —— 本模块 + pair 结构表 + 三条 pair 判据；
-* **执行层：留 HOLD** —— 厂商 CZ 能力在 ``lqms.measure.tuners.cz_nodes.DCZTuner``
-  的类方法上，而 DSL 表达不了「2 比特 + 1 耦合器」这一拓扑
-  （``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor.dsl_support = false``）。
-  因此 Router 对 pair 的任何 accept / ask_llm 一律改判 ``hold`` + ``dsl_gap``，
-  **绝不假装可执行**；等上游仓（``Secsix/OpenQWF``）补上耦合器表达后，把
-  ``execution_capability()`` 的判定接上即可放开。
+* **执行层：已解锁** —— DSL 侧已有耦合器表达（词表项 ``cz.dcz``，
+  ``requires_coupler=true``，coupler 是独立字段，IR/compile/backend/canvas 全链路贯通），
+  唯一真源 ``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor.dsl_support = true``。
+  厂商 ``DCZTuner`` 的其余类方法（``sweep_sq_phase`` / ``run_xeb`` …）没有一一对应的词表项，
+  执行层用**同一个 ``cz.dcz`` 入口 + 边的 ``probe`` 参数**分阶段取证据
+  （见 ``config/state_machine.json`` 的 ``pair_edges[].action.probe``）。
+  解锁后 Router 对 pair 的判定**不再被改写成 hold**，原判定保留在
+  ``router_decision`` / ``router_branch``；若真源被改回 ``dsl_support=false``，
+  ``execution_capability()`` 会给出 ``executable=false``，服务端再把判定收成
+  ``hold`` + ``G4`` + ``needs_human``（不假装可执行）。
 
 纯函数、无 IO（除了读 json 结构表），可离线单测。
 """
@@ -457,7 +461,9 @@ def execution_capability(criteria: Optional[Dict[str, Any]] = None) -> Dict[str,
     """pair（CZ）动作当前能不能落进 DSL 执行。
 
     真源是 ``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor``：
-    ``dsl_support = false`` 表示 DSL 的 qubits 列表描述不了耦合器，执行层必须 HOLD。
+    ``dsl_support = false`` 表示 DSL 表达不了「2 比特 + 1 耦合器」，执行层必须 HOLD；
+    ``dsl_support = true`` 时执行层解锁（词表项 ``cz.dcz`` 带 coupler 字段），
+    ``executable = true``、``blocked_by = []``。
     """
     criteria = criteria or load_criteria()
     caps = (criteria.get("capabilities") or {}).get("two_qubit_vendor") or {}

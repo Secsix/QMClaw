@@ -111,8 +111,11 @@ Router 的 G0 就会自然拒绝该动作——**不需要在 Router 里加分�
 出口：`G0 reject`（非法边，必拒）→ `G1 accept`（模板命中且稳定）→ `G2 accept + 参数刷新` →
 `G3 ask_llm`（模板库空时落到这里，把候选交给人/上层 Agent 挑）→ `G4 hold`（写授权关闭、自环用尽、连续失败）。
 
-`pair` 的动作目前**一律 HOLD**：`lab_criteria.json` 的 `capabilities.two_qubit_vendor.dsl_support`
-是 `false`，DSL 还没有耦合器表达。上游 `Secsix/OpenQWF` 支持后把它置 `true` 即自动放开。
+`pair` 的执行层**已解锁**：`lab_criteria.json` 的 `capabilities.two_qubit_vendor.dsl_support`
+是 `true`（DSL 词表项 `cz.dcz` 带独立 `coupler` 字段）。13 条 pair 边的 `action.fn` 仍是厂商语义名，
+实际执行入口是 `action.dsl_fn`（统一 `cz.dcz`），该边取哪类证据由 `action.probe`
+（`zpa` / `phase` / `frame` / `leakage` / `fidelity`）决定。把真源改回 `false` 时，
+服务端会把 Router 判定收成 `hold` + `G4` + `needs_human`。
 
 ## 六、红线
 

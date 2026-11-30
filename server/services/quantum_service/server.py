@@ -1663,15 +1663,16 @@ class QuantumService(BaseService):
         }
 
     def _handle_qubit_pair_route(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """pair 路由判定：**能识别、能 hold**（不假装可执行，设计稿 §8.5 / §13 P4）。
+        """pair 路由判定：**能识别、能执行（取决于执行层是否解锁）**（设计稿 §8.5 / §13 P4）。
 
         请求：{"qubits": ["q0","q1"], "coupler": 2, "actions": ["cz.sweep_sq_phase"]}
 
         Router 仍照常判（G0 非法边 / G1 模板 / G2 参数漂移 / G3 问 LLM / G4 hold），
-        但**只要不是 reject，就一律改判成 hold + G4 + needs_human**：厂商 CZ 能力在
-        ``DCZTuner`` 的类方法上，而 DSL 的 qubits 列表描述不了耦合器
-        （``capabilities.two_qubit_vendor.dsl_support = false``）。原判定保留在
-        ``router_decision`` / ``router_branch`` 里，供上游补完 DSL 后对照。
+        之后按执行层能力分流：
+          * ``execution.executable = false``（dsl_support=false）：除 reject（G0）外
+            一律改判成 hold + G4 + needs_human，原判定保留在
+            ``router_decision`` / ``router_branch`` 里；
+          * ``execution.executable = true``：保留 Router 原判定，只补齐 execution 说明字段。
         """
         from services.common.pair_state import execution_capability, pair_name
         from services.common.router import route
@@ -1743,24 +1744,39 @@ class QuantumService(BaseService):
             chosen["params"] = params
             decision["chosen_action"] = chosen
 
-        # 只有 reject（G0，非法边/前置不足）原样返回；其余一律 HOLD。
+        # 执行层是否解锁由 `execution["executable"]`（唯一真源：
+        # config/lab_criteria.json → capabilities.two_qubit_vendor.dsl_support）决定。
+        #   - 未解锁（executable=false）：除 reject（G0）外一律改判 hold + G4 + needs_human；
+        #   - 已解锁（executable=true）：保留 Router 原判定，只补齐 execution 说明字段。
+        executable = bool(execution.get("executable"))
         if original != "reject":
             reason = decision.get("reason") or ""
             decision["router_decision"] = original
             decision["router_branch"] = original_branch
-            decision["decision"] = "hold"
-            decision["branch"] = "G4"
-            decision["needs_human"] = True
             decision["requires_dsl_extension"] = bool(execution.get("requires_dsl_extension"))
-            decision["executable"] = bool(execution.get("executable"))
+            decision["executable"] = executable
             decision["dsl_gap"] = execution.get("dsl_gap")
             decision["blocked_by"] = execution.get("blocked_by")
-            decision["reason"] = (
-                "pair scope 的执行层留 HOLD：CZ 动作落在厂商 DCZTuner 的类方法上，"
-                "DSL 还表达不了「2 比特 + 1 耦合器」（dsl_support=false）。"
-                + ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
-                + (reason if reason else "")
-            )
+            if not executable:
+                decision["decision"] = "hold"
+                decision["branch"] = "G4"
+                decision["needs_human"] = True
+                decision["reason"] = (
+                    "pair scope 的执行层留 HOLD：CZ 动作落在厂商 DCZTuner 的类方法上，"
+                    "DSL 还表达不了「2 比特 + 1 耦合器」（dsl_support=false）。"
+                    + ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
+                    + (reason if reason else "")
+                )
+            else:
+                decision["needs_human"] = bool(decision.get("needs_human"))
+                decision["execution_note"] = (
+                    "CZ 执行层已解锁（dsl_support=true）：执行入口是词表项 cz.dcz，"
+                    "按边的 probe 参数分阶段取证据；原判定保留在 router_decision/router_branch。"
+                )
+                decision["reason"] = (
+                    ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
+                    + (reason if reason else "")
+                )
 
         return {
             "success": True,

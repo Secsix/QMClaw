@@ -60,8 +60,12 @@ DRAG 系数偏差、脉冲形状、单比特门保真度。前置：单比特到
 先用 `sq.spectroscopy_auto` 拿到 zpa↔f10 曲线（≥5 点），再在不同 zpa 下测 T1 得到「频谱地形」（≥5 点）。
 只有频率可调的比特才有这两级。前置同上。
 
-**`pair`（双比特 CZ）** —— 见 `_local/docs/STATE_MACHINE_DESIGN.md` §8；执行层仍显式 HOLD
-（`lab_criteria.json` 的 `capabilities.two_qubit_vendor.dsl_support = false`）。
+**`pair`（双比特 CZ）** —— 见 `_local/docs/STATE_MACHINE_DESIGN.md` §8；执行层**已解锁**
+（`lab_criteria.json` 的 `capabilities.two_qubit_vendor.dsl_support = true`，DSL 词表项 `cz.dcz`
+带独立 `coupler` 字段）。13 条 pair 边的 `action.fn` 仍是厂商语义名（如 `cz.sweep_sq_phase`），
+真正的执行入口是 `action.dsl_fn`（统一为 `cz.dcz`），该边要取哪类证据由 `action.probe`
+（`zpa` / `phase` / `frame` / `leakage` / `fidelity`）决定。把真源改回 `false` 时，
+服务端会把 Router 判定收成 `hold` + `G4` + `needs_human`（不假装可执行）。
 
 ## 4. 状态怎么判：两套引擎
 

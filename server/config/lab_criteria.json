@@ -245,8 +245,8 @@
       "requires_coupler": true,
       "coupler_index": 2,
       "methods": ["initialize_gate","swap11to20","interaction","find_zpa_c_half_cycle","find_zpa_q","zpa_c_m","zpa_q_m","sweep_sq_phase","swap11to20_sq_phase","gate_time_m","zpa_q_czecho","zpa_c_czecho","gate_time_czecho","sq_phase_xeb","run_xeb","tune"],
-      "dsl_support": false,
-      "dsl_gap": "后端链只会拼 sq.xxx(...) 模块级函数；DSL 的 qubits 列表也描述不了耦合器（真机双比特要 2 比特 + 1 耦合器）。"
+      "dsl_support": true,
+      "dsl_gap": "DSL 侧已能表达双比特动作：词表有 cz.dcz（requires_coupler=true，coupler 独立字段），IR/compile/backend/canvas 全链路带 coupler。厂商 DCZTuner 的其余类方法（sweep_sq_phase/run_xeb 等）目前没有对应词表项，走 cz.dcz + probe 参数分阶段代替；vendor_method 仍保留原厂商方法名供真机侧对照。"
     },
     "experiment_configs_unavailable": {
       "allxy": "无同名函数；替代：iqraw + 重复对比",

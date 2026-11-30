@@ -493,6 +493,8 @@
       "to": "cz_point_found",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [
           "cz.find_zpa_c_half_cycle",
           "cz.find_zpa_q"
@@ -501,7 +503,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [
@@ -523,6 +525,8 @@
       "to": "phase_locked",
       "action": {
         "fn": "cz.sweep_sq_phase",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
         "alternatives": [
           "cz.swap11to20_sq_phase"
         ],
@@ -530,7 +534,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.sweep_sq_phase"
       },
       "requires": [
@@ -552,6 +556,8 @@
       "to": "phase_locked",
       "action": {
         "fn": "cz.gate_time_m",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
         "alternatives": [
           "cz.zpa_q_czecho",
           "cz.zpa_c_czecho"
@@ -560,7 +566,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.gate_time_m"
       },
       "requires": [
@@ -583,6 +589,8 @@
       "to": "frame_corrected",
       "action": {
         "fn": "cz.sq_phase_xeb",
+        "dsl_fn": "cz.dcz",
+        "probe": "frame",
         "alternatives": [
           "cz.run_xeb"
         ],
@@ -590,7 +598,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.sq_phase_xeb"
       },
       "requires": [
@@ -612,6 +620,8 @@
       "to": "leakage_bounded",
       "action": {
         "fn": "cz.interaction",
+        "dsl_fn": "cz.dcz",
+        "probe": "leakage",
         "alternatives": [
           "cz.swap11to20"
         ],
@@ -619,7 +629,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.interaction"
       },
       "requires": [
@@ -641,6 +651,8 @@
       "to": "gate_verified",
       "action": {
         "fn": "cz.run_xeb",
+        "dsl_fn": "cz.dcz",
+        "probe": "fidelity",
         "alternatives": [
           "cz.sq_phase_xeb"
         ],
@@ -648,7 +660,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.run_xeb"
       },
       "requires": [
@@ -670,6 +682,8 @@
       "to": "cz_point_found",
       "action": {
         "fn": "cz.find_zpa_c_half_cycle",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [
           "cz.find_zpa_q",
           "cz.initialize_gate"
@@ -678,7 +692,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.find_zpa_c_half_cycle"
       },
       "requires": [
@@ -701,6 +715,8 @@
       "to": "phase_locked",
       "action": {
         "fn": "cz.sweep_sq_phase",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
         "alternatives": [
           "cz.swap11to20_sq_phase"
         ],
@@ -708,7 +724,7 @@
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.sweep_sq_phase"
       },
       "requires": [
@@ -731,12 +747,14 @@
       "to": "pair_ready",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [],
         "params_hint": {
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [],
@@ -756,12 +774,14 @@
       "to": "pair_ready",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [],
         "params_hint": {
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [],
@@ -781,12 +801,14 @@
       "to": "pair_ready",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [],
         "params_hint": {
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [],
@@ -806,12 +828,14 @@
       "to": "pair_ready",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [],
         "params_hint": {
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [],
@@ -831,12 +855,14 @@
       "to": "pair_ready",
       "action": {
         "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
         "alternatives": [],
         "params_hint": {
           "qubits": "$qubits",
           "coupler": "$coupler"
         },
-        "dsl_support": false,
+        "dsl_support": true,
         "vendor_method": "DCZTuner.initialize_gate"
       },
       "requires": [],
@@ -1224,7 +1250,8 @@
       "cz.interaction": "read",
       "cz.swap11to20": "read",
       "cz.sq_phase_xeb": "read",
-      "cz.run_xeb": "read"
+      "cz.run_xeb": "read",
+      "cz.dcz": "write"
     }
   },
   "templates": [],

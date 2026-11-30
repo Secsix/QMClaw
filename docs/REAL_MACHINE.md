@@ -154,14 +154,19 @@ python "server\scripts\check_readonly_regression.py"
 `qubits[2]` 是耦合器；底层实验类在 `cz_experiment`（`TQExperiment` 存
 P00/P01/P10/P11）。批量并行用 `MultiDCZTuner` / `SMTRunner`。
 
-**当前 DSL 的缺口**（本轮只登记，未实现）：
+**当前 DSL 的缺口**（上游已于 2026-11-24 补齐大部分）：
 
-1. 后端链只会拼 `sq.xxx(...)` 模块级函数 → 调不到类方法；
-2. `.qwf` 的 `qubits ["q0","q1"]` 描述不了**耦合器**（真机双比特要第三个对象）；
-3. 词表里没有双比特实验的元数声明（`vendor_capabilities.two_qubit.dsl_support=false`）。
+1. ~~后端链只会拼 `sq.xxx(...)` 模块级函数 → 调不到类方法~~ —— 上游已落地 CZ 通路
+   （`vendor_capabilities.two_qubit.dsl_support=true`，IR/RunRequest/compile/host/canvas
+   全链路带独立 `coupler` 字段，词表有 `cz.dcz` 入口）；
+2. ~~`.qwf` 的 `qubits ["q0","q1"]` 描述不了**耦合器**~~ —— 已用独立 `coupler` 字段表达
+   （见 `qwf_scripts/experiments/cz.dcz.qwf`）；
+3. 词表里只覆盖 `cz.dcz` 一个双比特入口，厂商 `DCZTuner` 的其余类方法
+   （`sweep_sq_phase` / `run_xeb` 等）仍无一一对应的词表项 —— 宿主侧用同一个
+   `cz.dcz` 入口 + 边的 `probe` 参数分阶段取证据。
 
-建议的下一步（待拍板）：IR 加 `coupler` 字段（`qubits ["q0","q1"] + coupler "c0"`），
-后端加一条 `cz_nodes` 适配路径（`DCZTuner` 生命周期 + registry 建键 + ZPA 标定前置）。
+建议的下一步（待拍板）：把 `cz.dcz` 的分阶段探针下沉到上游词表，
+让各厂商类方法有一一对应的可执行入口。
 
 ## 八、明确不在本期
 
