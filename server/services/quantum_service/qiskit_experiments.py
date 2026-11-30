@@ -210,6 +210,12 @@ _register(ExperimentSpec(
     description="两比特 CZ 门：Bell 态制备 → CZ 相位 → 奇偶校验（X 基测量）。",
     params={
         "error_rate": {"default": 0.01, "unit": "", "desc": "退极化门误差率"},
+        "probe": {
+            "default": "full",
+            "unit": "",
+            "desc": "探针：full/bell/parity/reference/fidelity/phase/frame/leakage",
+        },
+        "phase_points": {"default": 9, "unit": "点", "desc": "相位/帧探针的扫描点数"},
     },
     impl=f"{_IMPL_MODULE}:_build_cz",
 ))

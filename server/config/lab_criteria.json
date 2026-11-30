@@ -131,12 +131,29 @@
 
     "cz_gate_fidelity": {
       "display_name": "CZ 门保真度",
-      "algorithm": "cz_nodes.run_xeb / CZXEB / IRB",
+      "algorithm": "cz_nodes.run_xeb / CZXEB / IRB；qiskit 侧用同轮 reference 扣减（cz_gate_fidelity_avg）",
       "unit": "ratio",
-      "thresholds": { "min_fidelity": 0.99 },
+      "thresholds": { "min_fidelity": 0.98 },
       "threshold_semantics": { "min_fidelity": "下界；低于它退回相位标定（gate_verified -> phase_locked）" },
-      "calibration": "TODO: calibrate —— 0.99 占位",
+      "calibration": "TODO: calibrate —— 0.98 占位（口径：F_avg = 1 - 0.8·e_CZ，e_CZ 为同轮 reference 扣减后的 CZ Pauli 误差；e_CZ <= 0.025 ⇔ F_avg >= 0.98）",
       "note": "**命名与单比特 xeb.gate_fidelity 区分**：一个是 CZ 两比特门，一个是单比特随机基准"
+    },
+
+    "cz_refsub": {
+      "display_name": "CZ 保真度（同轮 reference 扣减口径）",
+      "algorithm": "e_CZ = (e_cycle - e_ref) / (1 - e_ref)，F_avg = 1 - 0.8·e_CZ（e_ref 必须与 CZ 同轮测）",
+      "definition": "e_cycle = (1 + <X0X1>_cz)/2，e_ref = (1 - <X0X1>_ref)/2，<X0X1>_ref 是同一条奇偶线路去掉 CZ 的对照",
+      "unit": "ratio",
+      "thresholds": {
+        "max_pauli_error_refsub": 0.025,
+        "target_gate_fidelity": 0.98
+      },
+      "threshold_semantics": {
+        "max_pauli_error_refsub": "上界；扣减后 CZ Pauli 误差 <= 0.025",
+        "target_gate_fidelity": "等价目标：F_avg = 1 - 0.8·max_pauli_error_refsub >= 0.98"
+      },
+      "calibration": "口径来源 _local/docs/CZ_SOP_INSPIRED_DESIGN.md §1.1；阈值随计划获批由人确认",
+      "note": "pair scope 用；参考值与 CZ 必须同一轮采集，否则扣减无效"
     },
 
     "s21_dip": {

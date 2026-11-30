@@ -47,6 +47,14 @@ from qiskit_aer.noise import (
     thermal_relaxation_error,
 )
 
+from services.quantum_service.cz_metrics import (
+    TARGET_CPHASE,
+    estimate_phase,
+    leakage_proxy,
+    parity_from_counts,
+    reference_subtracted,
+    wrap_pi,
+)
 from services.quantum_service.qiskit_experiments import ExperimentOutcome, QiskitRequest
 
 # 噪声门名：给"门级误差"实验（xeb / allxy / swap）挂退极化噪声用。
@@ -754,20 +762,66 @@ def _build_swap(req: QiskitRequest) -> ExperimentOutcome:
     )
 
 
+# CZ 探针（protocol）清单 —— 与 state_machine.json 里 pair 边的 probe 字段一一对应
+_CZ_PROBES = ("full", "bell", "parity", "reference", "fidelity", "phase", "frame", "leakage")
+
+
+def _cz_phase_series(
+    req: QiskitRequest,
+    nm: Any,
+    *,
+    apply_cz: bool,
+    control_excited: bool,
+    thetas: List[float],
+    seed_base: int,
+) -> Tuple[List[float], List[float]]:
+    """CZ 相位干涉序列（每个 θ 一条线路）。
+
+    线路：control 制备 |1⟩（可选）→ target 制备 |+⟩ → CZ(0,1)（可选）→
+    rz(θ, target) → H(target) → 测 target。
+
+    理想下 P1(θ) = (1 - cos(θ + φ)) / 2，φ 是 CZ 落在 target 上的相位
+    （CZ 打开时 φ = π，不打开时 φ = 0）。`cz_metrics.estimate_phase` 拟合这个模型。
+    """
+    probs: List[float] = []
+    for idx, theta in enumerate(thetas):
+        qc = QuantumCircuit(2, 1)
+        if control_excited:
+            qc.x(0)
+        qc.h(1)
+        if apply_cz:
+            qc.cz(0, 1)
+        qc.rz(float(theta), 1)
+        qc.h(1)
+        qc.measure(1, 0)
+        counts = _aer_counts(qc, req.shots, seed_base + 1000 * (idx + 1), nm)
+        total = float(sum(counts.values())) or 1.0
+        probs.append(float(counts.get("1", 0)) / total)
+    return list(thetas), probs
+
+
 def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
-    """CZ（DCZ）门表征 —— **原生等价**（Bell 态 + CZ 相位 + 奇偶校验）。
+    """CZ（DCZ）门表征 —— **原生等价**（Bell 态 + CZ 相位 + 奇偶校验 + 同轮 reference 扣减）。
 
     真机上 CZ 是**可调耦合器门**（`cz_nodes.DCZTuner`，2 比特 + 1 耦合器），
-    这里用 qiskit 原生的 `cz` 门做等价模拟：两条线路各测一个奇偶量。
+    这里用 qiskit 原生的 `cz` 门做等价模拟：分探针各测一个量。
 
-    ① Bell 态检查：H(0) → CX(0,1) → Z 基测量
-       - `bell_fidelity` = P00 + P11（理想 1.0）：两比特同号
-       - `bell_parity`  = ⟨Z0Z1⟩（理想 +1）
-    ② CZ 相位检查：H(0) → CX(0,1) → CZ(0,1) → H(0) → H(1) → Z 基测量
-       末两个 H 把测量基从 Z 换成 X，于是 E[z0·z1] = ⟨X0X1⟩
-       - 理想：CZ 把 |Φ+⟩ 翻成 |Φ−⟩，⟨X0X1⟩ = −1
-       - 没有 CZ 时 |Φ+⟩ 不变，⟨X0X1⟩ = +1（正好把 CZ 去掉就能对照）
-       - `cz_parity` = ⟨X0X1⟩，`cz_fidelity` = (1 - ⟨X0X1⟩)/2（理想 1.0）
+    探针（`params.probe`，默认 `full` = 下面全部都跑）：
+      - `bell`      Bell 态检查：H(0) → CX(0,1) → Z 基测量
+                    `bell_fidelity` = P00 + P11（理想 1.0），`bell_parity` = ⟨Z0Z1⟩（理想 +1）
+      - `parity`    CZ 相位检查：H(0) → CX(0,1) → CZ(0,1) → H(0) → H(1) → Z 基测量
+                    末两个 H 把测量基从 Z 换成 X，于是 E[z0·z1] = ⟨X0X1⟩
+                    理想：CZ 把 |Φ+⟩ 翻成 |Φ−⟩，⟨X0X1⟩ = −1；没有 CZ 时 |Φ+⟩ 不变，⟨X0X1⟩ = +1
+                    `cz_parity` = ⟨X0X1⟩，`cz_fidelity` = (1 - ⟨X0X1⟩)/2（理想 1.0）
+      - `reference` 同一条奇偶线路去掉 CZ（**同 seed、同制备同读出**）⇒ `cz_parity_ref`（理想 +1）
+      - `fidelity`  cycle + 同轮 reference 扣减：e_CZ = (e_cycle - e_ref) / (1 - e_ref)，
+                    F_avg = 1 - 0.8·e_CZ ⇒ `cz_error_refsub` / `cz_gate_fidelity_avg`
+      - `phase`     条件相位干涉扫描（control=|1⟩ + CZ）⇒ `cphase`（理想 π）+ `cphase_residual_rad`
+      - `frame`     同一套干涉序列但不打开 CZ ⇒ `frame_residual_rad`（理想 0，即帧误差）
+      - `leakage`   制备 |10⟩ 加 CZ，看 |10⟩ 还剩多少 ⇒ `cz_leakage`（理想 0）
+
+    `probe=zpa` 不可用：DCZ 零点扫描只有真机 `cz_nodes` 有，模拟后端给不出，
+    zpa_point 请走演练证据（source=script）。
 
     counts 键是 little-endian（'01' 表示 q0=1, q1=0），取位用 `_qubit_bit`。
 
@@ -775,6 +829,17 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
     这里的 `bell_parity` ≡ 上游 `parity_z`，这里的 `cz_parity` ≡ 上游 `parity_x`
     （理想 CZ 相位实验 parity_x = −1 ⇒ cz_fidelity = (1 − parity_x)/2 = 1.0）。
     """
+    probe = str(req.p("probe", "full") or "full").strip().lower()
+    if probe == "zpa":
+        raise ValueError(
+            "probe=zpa 需要真机 DCZ 零点扫描（cz_nodes），模拟后端不提供；"
+            "zpa_point 请走演练证据（source=script）"
+        )
+    if probe not in _CZ_PROBES:
+        raise ValueError(
+            f"未知的 CZ 探针: {probe!r}（可选: {', '.join(_CZ_PROBES)}）"
+        )
+
     error_rate = req.pf("error_rate", 0.01)
     names = req.qubit_list
     qa = names[0] if names else "q0"
@@ -784,58 +849,192 @@ def _build_cz(req: QiskitRequest) -> ExperimentOutcome:
     if error_rate > 0:
         nm.add_all_qubit_quantum_error(depolarizing_error(error_rate, 2), ["cx", "cz"])
 
-    # ① Bell 态检查：制备 |Φ+⟩，看两比特是否同号
-    bell_qc = QuantumCircuit(2, 2)
-    bell_qc.h(0)
-    bell_qc.cx(0, 1)
-    bell_qc.measure([0, 1], [0, 1])
-    bell_counts = _aer_counts(bell_qc, req.shots, req.seed, nm)
-    total = float(sum(bell_counts.values())) or 1.0
-    p00 = bell_counts.get("00", 0) / total
-    p11 = bell_counts.get("11", 0) / total
-    p01 = bell_counts.get("01", 0) / total
-    p10 = bell_counts.get("10", 0) / total
-    bell_fidelity = p00 + p11
-    bell_parity = (p00 + p11) - (p01 + p10)
+    metrics: Dict[str, float] = {}
+    extra: Dict[str, Any] = {
+        "error_rate": error_rate,
+        "qubits": [qa, qb],
+        "qubit_a": qa,
+        "qubit_b": qb,
+        "probe": probe,
+    }
+    phase_points = max(3, int(req.pi("phase_points", 9)))
+    extra["phase_points"] = phase_points
+    thetas = [2.0 * math.pi * i / phase_points for i in range(phase_points)]
 
-    # ② CZ 相位检查：末两个 H 把测量基换成 X
-    cz_qc = QuantumCircuit(2, 2)
-    cz_qc.h(0)
-    cz_qc.cx(0, 1)
-    cz_qc.cz(0, 1)
-    cz_qc.h(0)
-    cz_qc.h(1)
-    cz_qc.measure([0, 1], [0, 1])
-    cz_counts = _aer_counts(cz_qc, req.shots, req.seed, nm)
-    cz_total = float(sum(cz_counts.values())) or 1.0
-    xx = 0.0
-    for key, c in cz_counts.items():
-        # Z 本征值：|0⟩ → +1，|1⟩ → −1
-        z0 = 1.0 if _qubit_bit(key, 0) == "0" else -1.0
-        z1 = 1.0 if _qubit_bit(key, 1) == "0" else -1.0
-        xx += c * z0 * z1
-    xx /= cz_total
-    cz_parity = xx
-    cz_fidelity = (1.0 - xx) / 2.0
+    # ① Bell 态检查：制备 |Φ+⟩，看两比特是否同号
+    bell_fidelity = bell_parity = None
+    if probe in ("full", "bell"):
+        bell_qc = QuantumCircuit(2, 2)
+        bell_qc.h(0)
+        bell_qc.cx(0, 1)
+        bell_qc.measure([0, 1], [0, 1])
+        bell_counts = _aer_counts(bell_qc, req.shots, req.seed, nm)
+        total = float(sum(bell_counts.values())) or 1.0
+        p00 = bell_counts.get("00", 0) / total
+        p11 = bell_counts.get("11", 0) / total
+        p01 = bell_counts.get("01", 0) / total
+        p10 = bell_counts.get("10", 0) / total
+        bell_fidelity = p00 + p11
+        bell_parity = (p00 + p11) - (p01 + p10)
+        metrics["bell_fidelity"] = bell_fidelity
+        metrics["bell_parity"] = bell_parity
+        extra["bell_counts"] = bell_counts
+
+    # ② CZ 相位检查（cycle）：末两个 H 把测量基换成 X
+    cz_parity = cz_fidelity = None
+    if probe in ("full", "parity", "fidelity"):
+        cz_qc = QuantumCircuit(2, 2)
+        cz_qc.h(0)
+        cz_qc.cx(0, 1)
+        cz_qc.cz(0, 1)
+        cz_qc.h(0)
+        cz_qc.h(1)
+        cz_qc.measure([0, 1], [0, 1])
+        cz_counts = _aer_counts(cz_qc, req.shots, req.seed, nm)
+        cz_parity = parity_from_counts(cz_counts)
+        cz_fidelity = (1.0 - cz_parity) / 2.0
+        metrics["cz_parity"] = cz_parity
+        metrics["cz_fidelity"] = cz_fidelity
+        extra["counts"] = cz_counts
+
+    # ③ 同轮 reference：同一条奇偶线路去掉 CZ（同 seed ⇒ CX 噪声成对，扣减更干净）
+    cz_parity_ref = None
+    if probe in ("full", "reference", "fidelity"):
+        ref_qc = QuantumCircuit(2, 2)
+        ref_qc.h(0)
+        ref_qc.cx(0, 1)
+        ref_qc.h(0)
+        ref_qc.h(1)
+        ref_qc.measure([0, 1], [0, 1])
+        ref_counts = _aer_counts(ref_qc, req.shots, req.seed, nm)
+        cz_parity_ref = parity_from_counts(ref_counts)
+        metrics["cz_parity_ref"] = cz_parity_ref
+        extra["reference_counts"] = ref_counts
+
+    # ④ 同轮 reference 扣减 ⇒ CZ 自身保真度
+    if probe in ("full", "fidelity"):
+        refsub = reference_subtracted(float(cz_parity), float(cz_parity_ref))
+        for key in (
+            "cz_error_cycle",
+            "cz_error_ref",
+            "cz_error_refsub",
+            "cz_fidelity_refsub",
+            "cz_gate_fidelity_avg",
+            "cz_parity_refsub",
+        ):
+            metrics[key] = float(refsub[key])
+        extra["reference_subtracted"] = {k: float(v) for k, v in refsub.items()}
+
+    # ⑤ 相位探针：control=|1⟩ + CZ，干涉扫描拟合条件相位（理想 π）
+    phase_thetas: List[float] = []
+    phase_prob1: List[float] = []
+    if probe in ("full", "phase"):
+        phase_thetas, phase_prob1 = _cz_phase_series(
+            req, nm, apply_cz=True, control_excited=True,
+            thetas=thetas, seed_base=req.seed,
+        )
+        fit = estimate_phase(phase_prob1, phase_thetas, target=TARGET_CPHASE)
+        # 折回 π 附近（π 与 -π 等价），保证 |cphase - π| 就是相位残差
+        cphase = math.pi + wrap_pi(float(fit["phase_rad"]) - math.pi)
+        metrics["cphase"] = cphase
+        metrics["cphase_residual_rad"] = float(fit["residual_rad"])
+        extra["phase_thetas"] = phase_thetas
+        extra["phase_prob1"] = phase_prob1
+        extra["phase_fit"] = {k: float(v) for k, v in fit.items()}
+
+    # ⑥ 帧探针：同一套干涉序列但不打开 CZ ⇒ 残差即帧误差（理想 0）
+    frame_thetas: List[float] = []
+    frame_prob1: List[float] = []
+    if probe in ("full", "frame"):
+        frame_thetas, frame_prob1 = _cz_phase_series(
+            req, nm, apply_cz=False, control_excited=True,
+            thetas=thetas, seed_base=req.seed + 500000,
+        )
+        fit_f = estimate_phase(frame_prob1, frame_thetas, target=0.0)
+        metrics["frame_residual_rad"] = float(fit_f["residual_rad"])
+        extra["frame_thetas"] = frame_thetas
+        extra["frame_prob1"] = frame_prob1
+        extra["frame_fit"] = {k: float(v) for k, v in fit_f.items()}
+
+    # ⑦ 泄漏探针：制备 |q0=1, q1=0⟩ 加 CZ，看 |10⟩ 还剩多少（理想不变 ⇒ 泄漏 0）
+    if probe in ("full", "leakage"):
+        lk_qc = QuantumCircuit(2, 2)
+        lk_qc.x(0)
+        lk_qc.cz(0, 1)
+        lk_qc.measure([0, 1], [0, 1])
+        lk_counts = _aer_counts(lk_qc, req.shots, req.seed + 900000, nm)
+        lk_total = float(sum(lk_counts.values())) or 1.0
+        # little-endian：'01' ⇒ q0=1, q1=0 ⇒ 逻辑 |10⟩
+        p10 = float(lk_counts.get("01", 0))
+        metrics["cz_leakage"] = leakage_proxy(p10, lk_total)
+        extra["leakage_counts"] = lk_counts
 
     # x 必须是**数值**：`qiskit_backend._plot_payload` 对 outcome.x 做 float()，
     # 文字标签会让整次执行 500（其它 builder 也都用具数值 x，文字放 xlabel）。
-    labels = ["Bell state", "CZ phase"]
+    plot_x: List[float] = []
+    plot_y: List[float] = []
+    point_labels: List[str] = []
+    plot_ylabel = "Fidelity"
+    plot_type = "bar"
+    if probe == "phase":
+        plot_x = list(phase_thetas)
+        plot_y = list(phase_prob1)
+        point_labels = ["P1"]
+        plot_ylabel = "P1"
+        plot_type = "line"
+    elif probe == "frame":
+        plot_x = list(frame_thetas)
+        plot_y = list(frame_prob1)
+        point_labels = ["P1"]
+        plot_ylabel = "P1"
+        plot_type = "line"
+    elif probe == "bell":
+        plot_x = [0]
+        plot_y = [float(bell_fidelity)]
+        point_labels = ["Bell state"]
+    elif probe == "parity":
+        plot_x = [0]
+        plot_y = [float(cz_fidelity)]
+        point_labels = ["CZ phase (X-basis parity)"]
+    elif probe == "reference":
+        plot_x = [0]
+        plot_y = [(1.0 + float(cz_parity_ref)) / 2.0]
+        point_labels = ["Reference (no CZ)"]
+    elif probe == "fidelity":
+        plot_x = [0, 1]
+        plot_y = [float(cz_fidelity), float(metrics["cz_gate_fidelity_avg"])]
+        point_labels = ["CZ parity (raw)", "CZ F_avg (reference-subtracted)"]
+    elif probe == "leakage":
+        plot_x = [0]
+        plot_y = [float(metrics["cz_leakage"])]
+        point_labels = ["|10> survival"]
+        plot_ylabel = "Leakage"
+    else:  # full
+        plot_x = [0, 1, 2]
+        plot_y = [
+            float(bell_fidelity),
+            float(cz_fidelity),
+            float(metrics["cz_gate_fidelity_avg"]),
+        ]
+        point_labels = ["Bell state", "CZ phase", "CZ F_avg (reference-subtracted)"]
+
+    if plot_type == "line":
+        plot_xlabel = f"Check  [{qa} | {qb}]  rz phase on target  (rad)"
+    else:
+        plot_xlabel = f"Check  [{qa} | {qb}]  (" + ", ".join(
+            f"{i}={label}" for i, label in enumerate(point_labels)
+        ) + ")"
+
+    labels = list(point_labels)
+    extra["labels"] = labels
     return ExperimentOutcome(
-        x=[0, 1],
-        y=[bell_fidelity, cz_fidelity],
-        xlabel=f"Check  [{qa} | {qb}]  (0={labels[0]}, 1={labels[1]})",
-        ylabel="Fidelity",
-        plot_type="bar",
-        metrics={
-            "cz_fidelity": cz_fidelity,
-            "cz_parity": cz_parity,
-            "bell_fidelity": bell_fidelity,
-            "bell_parity": bell_parity,
-        },
-        extra={"counts": cz_counts, "bell_counts": bell_counts,
-               "error_rate": error_rate, "qubits": [qa, qb],
-               "qubit_a": qa, "qubit_b": qb, "labels": labels},
+        x=plot_x,
+        y=plot_y,
+        xlabel=plot_xlabel,
+        ylabel=plot_ylabel,
+        plot_type=plot_type,
+        metrics=metrics,
+        extra=extra,
     )
 
 

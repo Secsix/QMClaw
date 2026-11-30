@@ -193,7 +193,7 @@ def evaluate_cz_gate_fidelity(value: float, criteria: Optional[Dict[str, Any]] =
     d = metric_def(criteria, "cz_gate_fidelity")
     th = d.get("thresholds") or {}
     v = float(value)
-    min_fidelity = float(th.get("min_fidelity", 0.99))
+    min_fidelity = float(th.get("min_fidelity", 0.98))
     ok = v >= min_fidelity
     verdict = "verified" if ok else "degraded"
     nxt = "" if ok else "CZ 门保真度 %.4f 低于 %.4f：退回相位标定（回退边 gate_verified -> phase_locked）" % (

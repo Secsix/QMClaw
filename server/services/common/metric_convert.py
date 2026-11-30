@@ -46,8 +46,10 @@ PASSTHROUGH_NUMERIC: Tuple[str, ...] = (
     "drag_delta",
     "single_qubit_fidelity",
     "cphase",
+    "cphase_residual_rad",
     "cz_leakage",
     "cz_gate_fidelity",
+    "frame_residual_rad",
     "zpa_curve",
     "t1_by_zpa",
     # 曲线类可能以点数组形式给出，_num 失败时下面的 bool/数值分支会跳过
@@ -71,6 +73,10 @@ ALIASES: Tuple[Tuple[str, str], ...] = (
     ("f10_hz", "freq_locked"),
     ("f10", "freq_locked"),
     ("pi_amplitude", "amp_calibrated"),
+    # CZ 保真度：同轮 reference 扣减后的口径优先（顺序敏感，先到先得）
+    ("cz_gate_fidelity_avg", "cz_gate_fidelity"),
+    ("cz_fidelity_refsub", "cz_gate_fidelity"),
+    ("cz_fidelity", "cz_gate_fidelity"),
 )
 
 
