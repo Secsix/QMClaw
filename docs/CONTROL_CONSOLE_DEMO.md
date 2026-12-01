@@ -222,6 +222,39 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 | CZ 泄漏检查 | `cz.dcz(probe=leakage)` | `cz_leakage` | `leakage_bounded` | `sim` |
 | CZ 门保真度 | `cz.dcz(probe=fidelity)` | `cz_gate_fidelity` | `gate_verified` | `sim` |
 
+#### 7.3.1 每段是一个复合剧本（不是单条实验）
+
+演示要展示的是**执行层的编排能力**，所以每一段 QWF 都不是"一条实验 + 一句话"，
+而是把 DSL 支持的节点类型都跑到：同一段里有多个 `measure`、`read`（对比度）、
+`analyze`（拟合/换算）、`assert`（质量闸门）、`say`/`notify`（播报）、
+`apply`（参数建议，只记录不下发）、`decide`（LLM 决策）+ `if/else` 分支、
+`repeat` 有限循环、`classify`/`vlm`（图像节点），最后一段以 `ask` 收尾（等人回答）。
+
+以 03 阶段（`sq.iqraw`）为例，它一条 workflow 里就有：
+
+```text
+measure c3a (iqraw) → read r3 → decide d3 → if d3.choice == "re_measure"
+                                        ├─ then: measure c3b → read r3b → say
+                                        └─ else: say
+```
+
+节点覆盖表（哪一段跑哪些类型）：
+
+| 段 | 实验节点 | 其它节点 |
+|----|---------|---------|
+| 01 扫频 | `measure`×2 | `read` / `analyze` / `assert` / `say` |
+| 02 π 脉幅 | `measure`×2 | `read` / `say` / `repeat`(max 2) / `notify` |
+| 03 IQ 采集 | `measure`×2 | `read` / `decide` / `if-else` / `say` |
+| 04 T1 | `measure`×2 | `read` / `analyze` / `apply` / `say` |
+| 05 Ramsey | `measure`×2 | `read` / `analyze` / `say` / `notify` |
+| 06 XEB | `measure`×2 | `read` / `vlm` / `classify` / `say` / `ask` |
+| CZ 五段 | `measure`×2（`cz.dcz` 不同 probe） | `say` / `notify` |
+
+- `classify` 带 `onError continue`：演示机上图像模型没加载（`:3007 model_loaded=false`），
+  节点失败不该把整段带挂；
+- `ask` 一定放在**最后**：`ask` 节点的语义是"停下来等人"，执行器会终止其后的所有节点；
+- `assert` 全用 `else continue`：质量闸门不达标只记警告，不 fail 整条 workflow。
+
 ### 7.4 证据来源标注（`demo` / `script` / `sim`）
 
 演示证据写在 `source` 上，控制台进度列表会把它显示成一个小标签。**三种来源含义不同**：
@@ -232,11 +265,18 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 | `script` | 只有 `mode=script` 才会出现：没跑实验，证据值是脚本口径的演示值（**不是台账实测**） |
 | `sim` | CZ 阶段：qiskit 后端 `cz.dcz` 各探针的实跑结果 |
 
-**指标只来自 qiskit 实跑**：`mode=run` 时，每一段的证据都取自**本进程实跑的 qiskit 模拟实验**
-的 metrics，再经 `services/common/metric_convert.py` 换算成状态机认的键。
+**指标只来自本次 workflow 实跑**：`mode=run` 时每一段走的是**真跑**（`dryRun=false`），
+执行器把 `experiment` 节点打到 `POST :3003/qiskit/run`（宿主 `services/workflow_service/qiskit_channel.py`），
+拿回真实 metrics 与图像；`read`/`analyze` 节点用的也是这次实跑的数据集。
+证据再由 `services/common/metric_convert.py` 从这些 metrics 换算成状态机认的键，
 换算不出来的键**不补值**（`evidence_missing` 会写明缺哪些），状态就停在真实位置。
-workflow dryRun 的合成指标（上游 `vendor/OpenQWF/qwf/const.py` 里的 `FN_METRICS`）
-**只用来出流程图和运行记录**，不作为状态机证据（界面上标「dryRun 合成值」）。
+
+**为什么不再用 dryRun**：dryRun 的合成指标是上游 `FN_METRICS` 里写死的一个常数，
+既不出图也不反映本次运行。现在每段流程图里每个实验节点都真的跑了一次，
+进度行会显示本段实到的指标与图像张数（「本次指标」/「图 N 张」徽标）。
+
+**只在一种情况下回退**：本段 workflow 一个指标都没拿到（例如执行层异常），
+`demo_runner` 才在同一进程里直接跑一条同族 qiskit 实验补图，并在该段 `notes` 里写明"回退"。
 
 **CZ 零点扫描现在是 `sim`**：模拟后端新增了 `probe=zpa` 探针 ——
 扫耦合器相位旋钮，每点跑一条干涉序列实测条件相位 φ(u)，再由
@@ -256,7 +296,9 @@ workflow dryRun 的合成指标（上游 `vendor/OpenQWF/qwf/const.py` 里的 `F
 2. **演示进度**（`DemoProgress`）：17 行，每行显示阶段标题、状态标记
    （✓ 完成 / ✗ 失败 / - 跳过 / … 进行中 / · 待跑）、来源标签（`demo` / `script` / `sim`）、
    写入的证据值、该阶段**跑完后的状态快照**（`q0→freq_locked · pair→cz_point_found`），
-   以及该阶段的**实验图像缩略图**（点击看大图）；最下面是终态（两个比特的终态 + pair 的终态）。
+   以及本段实到的指标与节点摘要（`experiment×2／contrast×2／analyze`）。
+   **点某一行**，右上角流程图就切到那一段的工作流（卡片头出现「聚焦演示阶段 · 取消」），
+   这样才看得清"这一段到底跑了几个实验、走了哪个分支"；不点时流程图自动跟随最近一次运行。
    缺证据键的阶段会打「缺 xxx」红字 + 「降级」徽标 —— 缺就是缺，不补值，状态就停在真实位置。
 3. **实验动态卡**（`LiveExperimentPanel`）：除工作流节点图外，多一块「演示阶段图」，
    按阶段顺序铺开演示跑出来的每一张图。
@@ -264,12 +306,15 @@ workflow dryRun 的合成指标（上游 `vendor/OpenQWF/qwf/const.py` 里的 `F
 
 ### 7.5.1 图像从哪来（别当成台账实测）
 
-演示每一步的图**不是** workflow dryRun 出的 —— dryRun 只给合成指标、不出图，
-上游 dry-run 门面在 `vendor/OpenQWF` 里改不动。所以每个单比特阶段会在同一进程里
-**另跑一次同族 qiskit 模拟实验**（`demo_runner.SIM_KIND_BY_FN`：`sq.spectroscopy`→`spectroscopy`、
-`sq.piamp`→`piamp`、`sq.iqraw`→`iqraw`、`sq.t1`→`t1`、`sq.ramsey_df`→`ramsey_df`、`sq.xeb`→`xeb`），
-用它产出的 `plot_path` 作为该阶段的图；CZ 阶段的图直接取 `cz.dcz` 的 `plot_path`。
-**证据指标也取自这同一次实跑**（workflow dryRun 的指标另存为 `workflow_metrics`，只留作流程图/运行记录）。
+每张图都是**这次 workflow 里某个实验节点自己产出的**：`qiskit_channel` 把
+`POST :3003/qiskit/run` 返回的 `plotPath` 原样放进节点结果的 `plotPath` 字段，
+`demo_runner.collect_plot_paths` 再从运行结果里收集（认 `result.plotPath` 与
+`result.artifacts.plot`），按节点顺序去重后写进该段的 `plot_paths`。
+因为一段剧本里有多个 `measure`，**每段会有多张图**，进度行显示「图 N 张」。
+
+`vlm` / `classify` 节点消费的正是上游实验的这张图：模板里写 `$s6.artifacts.plot`，
+宿主 `image_classification` / `image_analysis` 用 `_local_plot_path()` 把 `/plots/xxx.png`
+映射到 `web/public/plots/xxx.png` 再交给图像服务。
 
 因此图与指标都是**模拟数据**，界面上标「实验图像（模拟）」，汇报时不能当台账数据说。
 
@@ -277,7 +322,9 @@ workflow dryRun 的合成指标（上游 `vendor/OpenQWF/qwf/const.py` 里的 `F
 
 ```bash
 cd "server"
-python -m pytest tests/test_demo_scenario.py tests/test_demo_metrics_source.py tests/test_cz_metrics.py -q
+python -m pytest tests/test_demo_scenario.py tests/test_demo_scenario_composite.py -q
+python -m pytest tests/test_demo_metrics_source.py tests/test_cz_metrics.py -q
+python -m pytest tests/test_workflow_qiskit_channel.py -q
 python -m pytest tests/test_demo_stages.py -q
 # 需要 qiskit 的用例（本机 qiskit 环境无 pytest，用 unittest 跑）
 python -m unittest tests.test_qiskit_cz_and_single tests.test_demo_runner_plots -v
@@ -295,7 +342,8 @@ cd "web" && npx tsc --noEmit -p tsconfig.json
 
 - **CZ 一律 `source=sim`**：演示里的 CZ 结论来自 qiskit 模拟，不是真机实测，汇报时不能当台账数据说；
 - **指标不补值**：换算不出来的证据键不写进台账状态，阶段标记「降级」，状态停在真实位置；
-- **dryRun 合成值只作流程图**：workflow dryRun 的 `FN_METRICS` 不参与状态判定；
+- **dryRun 合成值不再参与判定**：演示走 `dryRun=false`，指标全部来自本次实跑；
+  只有"本段一个指标都没拿到"时才回退跑一条同族实验补图，并在 `notes` 写明；
 - 演练证据同样带 TTL（默认 8 小时），正式结论前要 `POST /qubit/evidence/reset` 清掉；
 - `reset_before_run` 只清演练通道，不碰台账；
 - 不改真机写闸门默认值，不改 `vendor/openqwf/`，不改 `services/common/pair_state.py` 的判定口径；
