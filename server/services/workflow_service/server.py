@@ -636,6 +636,27 @@ class WorkflowService(BaseService):
             node.completed_at = time.time()
             return {"error": str(e)}
 
+    def _effective_backend(self, node: WorkflowNode, workflow: "Workflow" = None) -> str:
+        """这次节点该用哪个后端（与上游 B1 的运行期路由同序）。
+
+        优先级：节点级 ``config.backend``（DSL 语句上的 ``backend "qiskit"``）
+        > ``workflow.settings.backend``（上游 ``IrExecutor.prepare`` 写入的
+        IR 顶层 ``backend.name``）> 请求级 ``workflow.context.backend``
+        > 缺省 ``lqcs``（真机路径，行为与改动前一致）。
+        """
+        cfg = getattr(node, "config", None) or {}
+        node_backend = str(cfg.get("backend") or "").strip().lower()
+        if node_backend:
+            return node_backend
+        settings = getattr(workflow, "settings", None) or {}
+        wf_backend = str(settings.get("backend") or "").strip().lower()
+        if wf_backend:
+            return wf_backend
+        ctx_backend = str((getattr(workflow, "context", None) or {}).get("backend") or "").strip().lower()
+        if ctx_backend:
+            return ctx_backend
+        return "lqcs"
+
     def _execute_via_http(self, node: WorkflowNode, context: Dict[str, Any] = None,
                           workflow: "Workflow" = None) -> Dict[str, Any]:
         """通过 HTTP 调用服务执行节点"""
@@ -645,13 +666,24 @@ class WorkflowService(BaseService):
         node_type = node.type
         config = node.config
 
-        # 模拟后端（backend="qiskit"）：实验在 Aer 上真跑，read/analyze 用实跑指标换算。
-        # 不加这个标记的流程完全走原路径，行为不变。见 qiskit_channel.py 模块文档。
-        if str(getattr(workflow, "context", {}).get("backend") or "").lower() == "qiskit":
-            from .qiskit_channel import execute as _qiskit_execute
-            handled = _qiskit_execute(node, context or {})
-            if handled is not None:
-                return handled
+        # ── 后端分派（2026-12-01，与上游 B1 的运行期路由对齐）─────────────
+        # 优先级：节点级 config.backend > workflow.settings.backend（上游
+        # IrExecutor.prepare 写进去的 IR 顶层 backend.name）> 请求级
+        # workflow.context.backend > 缺省 lqcs。
+        # 这样 `backend "qiskit"` 写在语句上就只让那一句走模拟，
+        # 顶层写了则整条流程走模拟；都不写的老流程完全走原路径。
+        backend = self._effective_backend(node, workflow)
+        if backend and backend != "lqcs":
+            if backend == "qiskit":
+                from .qiskit_channel import execute as _qiskit_execute
+                handled = _qiskit_execute(node, context or {})
+                if handled is not None:
+                    return handled
+            else:
+                return {
+                    "error": f"backend {backend!r} 不可用: 宿主只支持 'lqcs' 与 'qiskit'",
+                    "status": "failed",
+                }
 
         if node_type == "experiment":
             url = f"{self._quantum_service_url}/execute"
@@ -2345,6 +2377,14 @@ class WorkflowService(BaseService):
         wf_context.setdefault("trace_id", trace_id)
         # 模拟后端标记：写入上下文后由 _execute_via_http 分派到 qiskit 通道
         _backend = str(data.get("backend") or wf_context.get("backend") or "").strip().lower()
+        # IR 顶层 `backend {name "qiskit"}` 也算声明（与上游运行期路由一致）：
+        # 请求体没给时，用 IR 上的名字补上，后续成本估算与租约跳过才看得见。
+        if not _backend and isinstance(normalized, dict):
+            _ir_backend = normalized.get("backend")
+            if isinstance(_ir_backend, dict):
+                _backend = str(_ir_backend.get("name") or "").strip().lower()
+            elif isinstance(_ir_backend, str):
+                _backend = _ir_backend.strip().lower()
         if _backend:
             wf_context["backend"] = _backend
             # 把后端声明也写进 IR 本体：`_plan_ir(ir)` 只拿得到 IR（看不到执行上下文），
@@ -2356,6 +2396,13 @@ class WorkflowService(BaseService):
                     meta = {}
                     normalized["meta"] = meta
                 meta["backend"] = _backend
+                # 上游 IrExecutor 只认 IR **顶层** `backend {name "..."}`
+                # （`qwf/executor.py::_ir_backend`），并把它写进
+                # workflow.settings["backend"] 与实验节点的 config["backend"]。
+                # 不写这里，节点级 backend 会退化成缺省 lqcs，
+                # 宿主这边的 qiskit 分派就看不到了。
+                if not isinstance(normalized.get("backend"), dict):
+                    normalized["backend"] = {"name": _backend}
         executor = IrExecutor(
             self,
             normalized,

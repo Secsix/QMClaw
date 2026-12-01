@@ -266,13 +266,13 @@
         "cz.dcz": "tune"
       },
       "dsl_support": true,
-      "dsl_support_note": "2026-11-24 上游 OpenQWF 已落地 CZ 通路：IR/RunRequest/compile/host/canvas 全链路有独立 coupler 字段，词表有 call 目标（module/class/init/method/coupler_index），lqcs 适配器能拼类方法代码（DCZTuner([q0,q1,c0], ...)），并有 CZ 扫描点数/运行时长/写副作用三张事实表 + 两比特指标模块 two_qubit_metrics。",
+      "dsl_support_note": "2026-12-01 上游 OpenQWF 已完成 CZ 通路（B2）+ 运行期后端路由（B1）：IR/RunRequest/compile/host/canvas 全链路有独立 coupler 字段，词表有 call 目标（module/class/init/method/coupler_index），lqcs 适配器能拼类方法代码（DCZTuner([q0,q1,c0], ...)）；写副作用按 cz_nodes 实况登记为 default_on/flag=update，写键 DCZGate.zpa / DCZGate.phase / DCZGate.length（update=false 可关）；判据层新增 7 个两比特指标（bell_fidelity / cz_fidelity / cz_parity / cphase / cz_leakage / cz_gate_fidelity / cz_refsub）；运行期后端优先级 语句级 backend > IR 顶层 backend.name > 缺省 lqcs，qiskit 可作为模拟后端跑 cz.dcz。",
       "dsl_gap": [
         "真机链路未实测：本机没有 lqms 运行时，DCZTuner(...) 生命周期、registry 建键、ZPA 标定前置都没在真机上跑过",
-        "设备画像没有 couplers 目录 ⇒ lint 只能报 W_COUPLER_UNVERIFIED（无法校验耦合器 id 是否存在）",
-        "写副作用登记的键名（ZPA.amp / ZPA.phase）是保守占位，本机未实测真实写键名"
+        "设备画像的 couplers 目录目前是空字典（本机无实测数据，不写假值）⇒ lint 仍报 W_COUPLER_UNVERIFIED；临时校验可用环境变量 QWF_COUPLERS=c0,c1",
+        "cz.dcz 映射到 DCZTuner.tune()，但 tune(indexs=[]) 自身是空操作，params 必须显式给 indexs（dcz: [1,2,3,5,(9),7,8]）或改用更具体的方法"
       ],
-      "suggestion": "下一步：给 device_profile.json 补 couplers 目录（耦合器 id / fc / 耦合强度），把 lint 的 W_COUPLER_UNVERIFIED 变成真校验；再在有 lqms 的机器上实测 DCZTuner 调谐并回填写键名与运行时长"
+      "suggestion": "下一步：在有 lqms 的机器上实测 DCZTuner 调谐，回填 device_profile.json 的 couplers 目录（耦合器 id / fc / 耦合强度）与运行时长；把 lint 的 W_COUPLER_UNVERIFIED 变成真校验"
     }
   }
 }

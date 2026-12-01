@@ -103,6 +103,39 @@
       }
     },
 
+    "bell_fidelity": {
+      "display_name": "Bell 态保真度",
+      "algorithm": "qwf.two_qubit_metrics.bell_fidelity（counts -> P00 + P11）",
+      "unit": "ratio",
+      "thresholds": { "min_fidelity": 0.80 },
+      "threshold_semantics": {
+        "min_fidelity": "下界；两比特纠缠准备好坏的下限"
+      },
+      "note": "pair scope 用；与单比特 xeb.gate_fidelity 区分"
+    },
+
+    "cz_fidelity": {
+      "display_name": "CZ 门保真度（两比特登记）",
+      "algorithm": "qwf.two_qubit_metrics.cz_fidelity = (1 - <X0X1>)/2",
+      "unit": "ratio",
+      "thresholds": { "min_fidelity": 0.90 },
+      "threshold_semantics": {
+        "min_fidelity": "下界；低于它先做相位标定"
+      },
+      "note": "与 cz_gate_fidelity（同轮 reference 扣减口径）并列存在，后者更严格"
+    },
+
+    "cz_parity": {
+      "display_name": "CZ 奇偶度",
+      "algorithm": "qwf.two_qubit_metrics.parity_z / parity_x（counts -> 期望值）",
+      "unit": "ratio",
+      "thresholds": { "parity_min": 0.50 },
+      "threshold_semantics": {
+        "parity_min": "绝对值下限；判定用 |parity|"
+      },
+      "note": "pair scope 用"
+    },
+
     "cphase": {
       "display_name": "条件相位 (CZ cphase)",
       "algorithm": "cz_nodes 相位扫描/拟合（DCZTuner.sweep_sq_phase / swap11to20_sq_phase）",
