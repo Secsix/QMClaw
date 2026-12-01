@@ -152,14 +152,23 @@ export default function ControlDashboard() {
     },
     {
       id: "qwfFlow",
-      subtitle: data.activeRun
-        ? `${data.activeRun.workflowName || data.activeRun.workflowId} · ${data.activeRun.status}`
+      subtitle: data.canvasRun
+        ? `${data.canvasRun.workflowName || data.canvasRun.workflowId} · ${data.canvasRun.status}`
         : "暂无运行记录",
       right:
-        data.activeRun?.totalDuration != null ? (
-          <span className="qm-mono-note">{data.activeRun.totalDuration} ms</span>
+        data.focusWorkflowId ? (
+          <button
+            type="button"
+            className="qm-mono-note qm-link-btn"
+            onClick={() => data.focusDemoStage(null)}
+            title="回到自动跟随最近一次运行"
+          >
+            聚焦演示阶段 · 取消
+          </button>
+        ) : data.canvasRun?.totalDuration != null ? (
+          <span className="qm-mono-note">{data.canvasRun.totalDuration} ms</span>
         ) : null,
-      body: <QwfFlowPanel canvas={data.canvas} run={data.activeRun} height="100%" />,
+      body: <QwfFlowPanel canvas={data.canvas} run={data.canvasRun} height="100%" />,
     },
     {
       id: "liveExperiment",
@@ -171,6 +180,8 @@ export default function ControlDashboard() {
           run={data.activeRun}
           demoJob={data.demoJob}
           demoError={data.demoError}
+          onSelectDemoStage={data.focusDemoStage}
+          selectedDemoWorkflowId={data.focusWorkflowId}
         />
       ),
     },

@@ -72,6 +72,16 @@ export interface ControlData {
   legacyJobs: LegacyJob[];
   runs: WorkflowRun[];
   activeRun: WorkflowRun | null;
+  /**
+   * 给流程图节点上色用的运行：聚焦的演示阶段优先，否则最近一次运行。
+   *
+   * 演示分 17 段、每段一条工作流；只看 activeRun 会让用户点第 3 段却看到
+   * 最后一段的图，误以为"流程图只有一个实验"。
+   */
+  canvasRun: WorkflowRun | null;
+  /** 聚焦的演示阶段工作流（null = 自动跟随最近一次运行）。 */
+  focusWorkflowId: string | null;
+  focusDemoStage: (workflowId: string | null) => void;
   canvas: WorkflowCanvas | null;
   loading: boolean;
   error: string | null;
@@ -99,6 +109,13 @@ export function useControlData(): ControlData {
   const [legacyJobs, setLegacyJobs] = useState<LegacyJob[]>([]);
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [canvas, setCanvas] = useState<WorkflowCanvas | null>(null);
+  /**
+   * 演示阶段的"聚焦"工作流：点某一阶段就看那一段的 QWF 流程图。
+   *
+   * 没有它，画布只会跟着「最近一次运行」走 —— 演示有 17 段，用户点击
+   * 第 3 段却看到第 17 段的单条图，就会以为流程图只有一个实验。
+   */
+  const [focusWorkflowId, setFocusWorkflowId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [partialErrors, setPartialErrors] = useState<string[]>([]);
@@ -320,7 +337,7 @@ export function useControlData(): ControlData {
   // 注意：运行记录里的 workflowId 往往是一次性临时 id，直接取 canvas 会 404；
   // 这里先用已保存工作流列表把它映射到 saved id 再取一次。
   useEffect(() => {
-    const wfId = activeRun?.workflowId;
+    const wfId = focusWorkflowId ?? activeRun?.workflowId;
     if (!wfId) {
       setCanvas(null);
       canvasFor.current = { id: "", canvas: null };
@@ -368,9 +385,19 @@ export function useControlData(): ControlData {
     };
     // 依赖 run 的 id/status：同一条 workflowId 可能先后对应多次运行，
     // 运行状态变化时重取一次画布，避免一次瞬时失败把画布永久缓存成空。
-  }, [activeRun?.workflowId, activeRun?.id, activeRun?.status]);
+  }, [focusWorkflowId, activeRun?.workflowId, activeRun?.id, activeRun?.status]);
+
+  /** 给流程图节点上色用的 run：聚焦的演示阶段优先，否则用最近一次运行。 */
+  const canvasRun = useMemo<WorkflowRun | null>(() => {
+    const id = focusWorkflowId;
+    if (!id) return activeRun;
+    return runs.find((r) => r.workflowId === id || r.id === id) ?? activeRun;
+  }, [focusWorkflowId, runs, activeRun]);
 
   return {
+    canvasRun,
+    focusWorkflowId,
+    focusDemoStage: setFocusWorkflowId,
     stateTable,
     scopes,
     scopeInfo,

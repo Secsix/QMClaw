@@ -31,6 +31,10 @@ interface Props {
   demoJob?: DemoJob | null;
   /** 演示作业启动失败时的原因（来自控制台数据层）。 */
   demoError?: string | null;
+  /** 点击演示某阶段：让流程图切到那一段的工作流。 */
+  onSelectDemoStage?: (workflowId: string | null) => void;
+  /** 当前聚焦的演示阶段工作流 id（阶段行高亮）。 */
+  selectedDemoWorkflowId?: string | null;
 }
 
 interface NodePlot {
@@ -129,6 +133,8 @@ export default function LiveExperimentPanel({
   run,
   demoJob,
   demoError,
+  onSelectDemoStage,
+  selectedDemoWorkflowId,
 }: Props) {
   const runningLegacy = useMemo(
     () => orderJobs(legacyJobs).filter((j) => RUNNING.includes((j.status || "").toLowerCase())),
@@ -173,18 +179,21 @@ export default function LiveExperimentPanel({
     return out;
   }, [run]);
 
-  // 演示作业的每一步图像：workflow dryRun 不出图，这些图来自同族 qiskit 模拟实验
+  // 演示作业的每一步图像：复合剧本每段有多个实验，所以按 plot_paths 全铺，
+  // 单张的老作业（只有 plot_path）也兼容。
   const demoPlots = useMemo<NodePlot[]>(() => {
     const out: NodePlot[] = [];
     for (const stage of demoJob?.stages ?? []) {
-      const path = stage.plot_path;
-      if (!path) continue;
-      out.push({
-        nodeId: `阶段 ${stage.index ?? "?"}`,
-        nodeType: stage.title ?? stage.scope ?? "演示阶段",
-        status: stage.status ?? "done",
-        path,
-        src: controlApi.plotUrl(path),
+      const paths = (stage.plot_paths?.length ? stage.plot_paths : [stage.plot_path]) ?? [];
+      paths.forEach((path, idx) => {
+        if (!path) return;
+        out.push({
+          nodeId: `阶段 ${stage.index ?? "?"}${paths.length > 1 ? `.${idx + 1}` : ""}`,
+          nodeType: stage.title ?? stage.scope ?? "演示阶段",
+          status: stage.status ?? "done",
+          path,
+          src: controlApi.plotUrl(path),
+        });
       });
     }
     return out;
@@ -274,12 +283,19 @@ export default function LiveExperimentPanel({
                 : "",
               "阶段状态来自演示作业，不是台账实测",
             ].filter(Boolean)}
-            body={<DemoProgress job={demoJob ?? null} error={demoError} />}
+            body={
+              <DemoProgress
+                job={demoJob ?? null}
+                error={demoError}
+                onSelectStage={onSelectDemoStage}
+                selectedWorkflowId={selectedDemoWorkflowId}
+              />
+            }
           />
         </div>
       ) : null}
 
-      {/* 演示作业的逐步图像：workflow dryRun 不出图，这里是同族模拟实验出的图 */}
+      {/* 演示作业的逐步图像：每段工作流里的每个实验节点各一张（qiskit 模拟） */}
       {demoPlots.length > 0 && (
         <div className="qm-span-all">
           <JobCard
@@ -291,7 +307,7 @@ export default function LiveExperimentPanel({
               demoJob?.params?.qubits
                 ? `比特 ${demoJob.params.qubits.join(" + ")}`
                 : "",
-              "模拟数据，不是台账实测",
+              "qiskit 模拟数据，不是台账实测",
             ].filter(Boolean)}
             body={
               <div

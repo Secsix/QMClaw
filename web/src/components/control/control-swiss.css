@@ -1132,15 +1132,94 @@ html[data-qm-theme="light"] .qm-control-root {
   list-style: none;
 }
 
+/* 阶段行用 flex-wrap：一行里可能同时有状态/来源/降级/缺证据/节点摘要/
+   指标/图像数/工作流 id，固定列会把后面几项挤到看不见。 */
 .qm-demo-stage {
-  display: grid;
-  grid-template-columns: 1.6rem minmax(0, 1fr) 3.4rem 4.2rem;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
   padding: 0.25rem 0.35rem;
   border-bottom: 1px solid var(--qm-border);
   font-size: var(--qm-fs-micro);
   color: var(--qm-text-dim);
+}
+
+.qm-demo-stage-idx {
+  min-width: 1.6rem;
+  font-family: var(--qm-mono);
+}
+
+.qm-demo-stage-title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qm-text);
+}
+
+.qm-demo-stage-status {
+  min-width: 3.2rem;
+}
+
+/* 可点击聚焦：整行点一下把流程图切到这一段 */
+.qm-demo-stage[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.qm-demo-stage[data-clickable="true"]:hover {
+  background: var(--qm-panel-2);
+}
+
+.qm-demo-stage[data-selected="true"] {
+  background: var(--qm-accent-soft);
+  box-shadow: inset 2px 0 0 var(--qm-accent);
+}
+
+/* 节点执行摘要：这一段实际跑了哪些节点（experiment×2／contrast×2／…） */
+.qm-demo-stage-nodes,
+.qm-demo-stage-metrics,
+.qm-demo-stage-plots,
+.qm-demo-stage-wf {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-demo-stage-metrics {
+  border-color: var(--qm-accent);
+  color: var(--qm-accent);
+}
+
+.qm-demo-stage-plots {
+  border-color: var(--qm-ok);
+  color: var(--qm-ok);
+}
+
+.qm-demo-stage-wf {
+  color: var(--qm-text-dim);
+}
+
+/* 卡片头右侧的"取消聚焦"按钮：长得像文字，行为是按钮 */
+.qm-link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--qm-accent);
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.qm-link-btn:hover {
+  color: var(--qm-text);
 }
 
 .qm-demo-stage[data-status="running"] {

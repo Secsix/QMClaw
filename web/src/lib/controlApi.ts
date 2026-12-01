@@ -404,6 +404,12 @@ export interface DemoStage {
   run_status?: string | null;
   /** 本阶段产出的图像路径（相对 /plots/… 或绝对路径），模拟数据。 */
   plot_path?: string | null;
+  /** 本阶段全部图像（复合剧本每段有多个实验，每张图一个节点）。 */
+  plot_paths?: string[];
+  /** 本阶段实跑拿到的数值指标（qiskit 模拟，不是台账实测）。 */
+  metrics?: Record<string, number>;
+  /** 本阶段 workfow 的节点执行摘要（`experiment×2／contrast×2／…`）。 */
+  node_digest?: string | null;
   /**
    * 本阶段跑完后的状态快照（比特状态 + pair 状态）。
    *
