@@ -158,6 +158,11 @@ export function DemoProgress({
                 {s.workflow_id}
               </span>
             ) : null}
+            {s.run_error ? (
+              <span className="qm-demo-stage-error" title={`运行失败原因：${s.run_error}`}>
+                失败：{s.run_error.length > 80 ? `${s.run_error.slice(0, 80)}…` : s.run_error}
+              </span>
+            ) : null}
             {s.error ? <span className="qm-demo-stage-err">{s.error}</span> : null}
           </li>
         ))}

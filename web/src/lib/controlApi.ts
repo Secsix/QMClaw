@@ -411,6 +411,13 @@ export interface DemoStage {
   /** 本阶段 workfow 的节点执行摘要（`experiment×2／contrast×2／…`）。 */
   node_digest?: string | null;
   /**
+   * 这一次 workflow 运行的失败原文（基线 error）。
+   *
+   * 只写"运行未走完（failed）"看不出原因 —— 2026-12-01 演示里前两个节点就
+   * 失败、后面全 skip，报告里却没有一句报错，得把基线 error 带上来。
+   */
+  run_error?: string | null;
+  /**
    * 本阶段跑完后的状态快照（比特状态 + pair 状态）。
    *
    * 有了它，状态图才是"看着一步步走"的，而不是最后才动一次。

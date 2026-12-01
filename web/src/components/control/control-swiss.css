@@ -1208,6 +1208,20 @@ html[data-qm-theme="light"] .qm-control-root {
   color: var(--qm-text-dim);
 }
 
+/* 运行失败原因：只写"运行未走完"查不出问题，把基线 error 原文摊在阶段行上 */
+.qm-demo-stage-error {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-err);
+  background: var(--qm-err-soft);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+  max-width: 34rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 卡片头右侧的"取消聚焦"按钮：长得像文字，行为是按钮 */
 .qm-link-btn {
   padding: 0;
