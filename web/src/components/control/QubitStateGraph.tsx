@@ -30,6 +30,14 @@ interface Props {
   table: QubitStateTable | null;
   state: QubitState | null;
   qubitName: string;
+  /**
+   * 状态名 → 中文短标签（可选）。
+   *
+   * pair（双比特 CZ）的状态名是 `cz_point_found` 这种长串，132px 的节点放不下；
+   * 传了这张表就用中文当主标签，原始状态名仍留在节点 title 里。
+   * 单比特图不传，行为不变。
+   */
+  labels?: Record<string, string>;
 }
 
 const NODE_W = 132;
@@ -82,7 +90,7 @@ function fmtRemaining(expiresAt?: number | null): string {
   return `约 ${Math.max(1, Math.floor(ms / 60000))} 分钟`;
 }
 
-export default function QubitStateGraph({ table, state, qubitName }: Props) {
+export default function QubitStateGraph({ table, state, qubitName, labels }: Props) {
   const states = table?.states ?? [];
   const descriptions = table?.descriptions ?? {};
   const missingByState = table?.missing_by_state ?? {};
@@ -433,7 +441,7 @@ export default function QubitStateGraph({ table, state, qubitName }: Props) {
                   fontWeight={isCurrent ? 700 : 500}
                   fill={isCurrent ? "var(--qm-accent)" : "var(--qm-text)"}
                 >
-                  {s}
+                  {labels?.[s] ?? s}
                 </text>
                 <text
                   x={nodeX + NODE_W / 2}

@@ -323,8 +323,15 @@ measure c3a (iqraw) → read r3 → decide d3 (onError continue)
 
 ### 7.5 页面上看什么
 
-1. **双比特 CZ 状态链**（`PairStateGraph`）：六态单链，当前态高亮，已过的态打勾，没到的灰着；
-   下面一行元信息给当前状态的判据（缺什么证据、阈值多少）。
+1. **双比特 CZ 状态图**（`PairStateGraph`）：复用单比特那套 SVG（`QubitStateGraph`），
+   画的是 pair 表里真实的 13 条边 —— 前向 5 条（`pair_ready→cz_point_found→phase_locked→
+   frame_corrected→leakage_bounded→gate_verified`）、自环 1 条（`phase_locked` 交替收敛，
+   最多 3 次）、回退 7 条（掉档回 `phase_locked`，前置退化回 `pair_ready`）。
+   当前态高亮、已过的态「已达成」、没到的灰虚线；当前态的合法边 A(s) 用强调色加粗，
+   下方展开面板列出这些边与「状态→缺失证据→产出实验」。
+   节点用中文短标签（`前置齐备` / `找到工作点` / `相位锁定` / `帧补偿` / `泄漏受控` / `门已验证`），
+   原始状态名留在节点 title 里 —— `cz_point_found` 这种长串塞不进 132px 的节点框。
+   图下面一行元信息是 pair 独有的：两比特前置条件（各比特到没到 `amp_calibrated`）+ 下一步。
 2. **演示进度**（`DemoProgress`）：17 行，每行显示阶段标题、状态标记
    （✓ 完成 / ✗ 失败 / - 跳过 / … 进行中 / · 待跑）、来源标签（`demo` / `script` / `sim`）、
    写入的证据值、该阶段**跑完后的状态快照**（`q0→freq_locked · pair→cz_point_found`），

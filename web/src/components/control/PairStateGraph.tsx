@@ -5,19 +5,24 @@ import {
   PairStateTable,
 } from "@/lib/controlApi";
 
+import QubitStateGraph from "./QubitStateGraph";
+
 /**
  * 双比特 CZ 状态图（pair scope）。
  *
  * 口径全部来自后端，前端不硬编码状态机：
- *   - 六态序列 / 说明 / 下一步 / 证据来源 / 缺哪些证据
+ *   - 六态序列 / 说明 / 下一步 / 证据来源 / 缺哪些证据 / 合法边 A(s)
  *       → GET  /api/quantum/qubit/pair/state-table
  *   - 当前这一对处于哪一态、前置条件是否满足、证据
  *       → POST /api/quantum/qubit/pair/state
  *
- * 单比特图用 SVG 画前向/自环/回退三类边；pair 这条链是单向的
- * （pair_ready → cz_point_found → phase_locked → frame_corrected
- *   → leakage_bounded → gate_verified），所以这里用一排节点 + 箭头，
- * 不复用 SVG 组件，避免把单比特的回退/自环语义套到 CZ 上。
+ * 2026-12-01 之前这里画的是一排 chips（节点 + 箭头），看起来像标签列表而不是
+ * 状态转移图；pair 表其实与单比特表同形（`states` + `edges`，13 条边里带
+ * 自环/回退），所以直接复用 `QubitStateGraph` 的 SVG：前向 / 自环 / 回退三类边、
+ * 当前态高亮、合法边加粗，与「单比特六态」那张图保持一致。
+ *
+ * 这里额外保留 pair 独有的两件事：两比特前置条件（各比特到没到 amp_calibrated）
+ * 和下一步动作 —— 单比特图没有「前置」这个概念。
  */
 
 interface Props {
@@ -26,6 +31,7 @@ interface Props {
   pairLabel: string;
 }
 
+/** 状态名 → 中文短标签（节点里放不下 `cz_point_found` 这种长串）。 */
 const STATE_SHORT: Record<string, string> = {
   pair_ready: "前置齐备",
   cz_point_found: "找到工作点",
@@ -36,59 +42,33 @@ const STATE_SHORT: Record<string, string> = {
 };
 
 export function PairStateGraph({ table, state, pairLabel }: Props) {
-  const states = table?.states ?? [];
-  // 后端返回的 state 是对象（{ state, description, next_action, … }），
-  // 早先按字符串读，所以 states.indexOf 永远是 -1，状态图不亮。
-  const detail = state?.state;
-  const current =
-    typeof detail === "string" ? detail : (detail?.state ?? null);
-  const currentIndex = current ? states.indexOf(current) : -1;
   const prereq = state?.prerequisites;
-
-  if (!states.length) {
-    return <p className="qm-empty-inline">CZ 状态表还没拿到。</p>;
-  }
+  const detail = state?.state;
+  const current = detail?.state ?? "";
+  const nextAction =
+    detail?.next_action ?? table?.next_action?.[current] ?? "—";
 
   return (
     <div className="qm-pair">
-      <header className="qm-pair-head">
-        <span className="qm-pair-name">{pairLabel}</span>
-        <span className="qm-pair-current" data-tone={currentIndex >= 0 ? "ok" : "mute"}>
-          {current ? (STATE_SHORT[current] ?? current) : "状态未知"}
-        </span>
-      </header>
-
-      <ol className="qm-pair-chain">
-        {states.map((name, idx) => {
-          const done = currentIndex >= 0 && idx < currentIndex;
-          const active = idx === currentIndex;
-          return (
-            <li
-              key={name}
-              className="qm-pair-node"
-              data-state={active ? "active" : done ? "done" : "todo"}
-              title={table?.descriptions?.[name] ?? name}
-            >
-              <span className="qm-pair-node-idx">{idx + 1}</span>
-              <span className="qm-pair-node-label">{STATE_SHORT[name] ?? name}</span>
-              <span className="qm-pair-node-code">{name}</span>
-            </li>
-          );
-        })}
-      </ol>
+      <QubitStateGraph
+        table={table}
+        state={state}
+        qubitName={pairLabel}
+        labels={STATE_SHORT}
+      />
 
       <dl className="qm-pair-meta">
         <div className="qm-pair-meta-row">
           <dt>前置条件</dt>
           <dd>
             {prereq?.satisfied ? (
-              <span className="qm-pair-ok">已满足（两比特 ≥ {prereq.required_state ?? "amp_calibrated"}）</span>
+              <span className="qm-pair-ok">
+                已满足（两比特 ≥ {prereq.required_state ?? "amp_calibrated"}）
+              </span>
             ) : (
               <span className="qm-pair-warn">
                 {prereq?.reason ?? "前置未满足"}
-                {prereq?.shortfall?.length
-                  ? `：${prereq.shortfall.join("、")}`
-                  : ""}
+                {prereq?.shortfall?.length ? `：${prereq.shortfall.join("、")}` : ""}
               </span>
             )}
           </dd>
@@ -104,12 +84,7 @@ export function PairStateGraph({ table, state, pairLabel }: Props) {
         ))}
         <div className="qm-pair-meta-row">
           <dt>下一步</dt>
-          <dd>
-            {(typeof detail === "string" ? undefined : detail?.next_action) ??
-              state?.next_action ??
-              table?.next_action?.[current ?? ""] ??
-              "—"}
-          </dd>
+          <dd>{nextAction}</dd>
         </div>
       </dl>
 

@@ -359,27 +359,23 @@ export interface PairPrerequisite {
  * `reasons` / `missing` / `metrics`），不是字符串；早期前端按字符串读，
  * 所以状态图一直不亮。
  */
-export interface PairStateDetail {
-  state?: string;
-  state_index?: number;
-  description?: string;
-  next_action?: string;
-  reasons?: string[];
-  missing?: string[];
-  metrics?: Record<string, number>;
+export interface PairStateDetail extends QubitStateDetail {
+  /** 两个比特是否都到了前置态（后端 state 体里的 `ready`）。 */
+  ready?: boolean;
+  /** 前置条件明细（后端在 state 体和顶层各放一份）。 */
+  prerequisites?: PairPrerequisite;
 }
 
 /** pair 状态（`/api/quantum/qubit/pair/state` 的返回）。 */
-export interface PairState {
-  success?: boolean;
+export interface PairState extends QubitState {
   state?: PairStateDetail;
-  description?: string;
-  next_action?: string;
+  /** 这一对的合成名字（`q0+q1`），与 `name` 同值。 */
+  pair?: string;
+  qubits?: string[];
+  coupler?: string | null;
   prerequisites?: PairPrerequisite;
   qubit_states?: Array<{ qubit: string; state?: string; description?: string }>;
-  evidence?: Record<string, unknown>;
   drill_evidence?: DrillEvidence;
-  edges?: StateMachineEdge[];
   execution?: Record<string, unknown>;
   error?: string;
 }

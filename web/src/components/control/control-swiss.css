@@ -958,83 +958,14 @@ html[data-qm-theme="light"] .qm-control-root {
   }
 }
 
-/* ── 13. 双比特 CZ 状态链 + 演示进度 ─────────────────────────────────── */
+/* ── 13. 双比特 CZ 状态图 + 演示进度 ─────────────────────────────────── */
 
-/* 单比特图是 SVG 画的；pair 这条链是单向的，用一排节点 + 箭头表示。 */
+/* pair 图复用单比特的 SVG（QubitStateGraph），这里只放宽的元信息条：
+   两比特前置条件（各比特到没到 amp_calibrated）+ 下一步动作。 */
 .qm-pair {
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
-}
-
-.qm-pair-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding-bottom: 0.35rem;
-  border-bottom: 1px solid var(--qm-border);
-}
-
-.qm-pair-name {
-  font-family: var(--qm-mono);
-  font-size: var(--qm-fs-meta);
-  color: var(--qm-text);
-}
-
-.qm-pair-current {
-  font-size: var(--qm-fs-meta);
-  color: var(--qm-text-dim);
-}
-
-.qm-pair-current[data-tone="ok"] {
-  color: var(--qm-ok);
-}
-
-.qm-pair-chain {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.qm-pair-node {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.3rem 0.5rem;
-  border: 1px solid var(--qm-border);
-  background: var(--qm-panel-2);
-  font-size: var(--qm-fs-micro);
-  color: var(--qm-text-mute);
-}
-
-.qm-pair-node[data-state="done"] {
-  border-color: var(--qm-border-strong);
-  color: var(--qm-text-dim);
-}
-
-.qm-pair-node[data-state="active"] {
-  border-color: var(--qm-accent);
-  background: var(--qm-accent-soft);
-  color: var(--qm-text);
-}
-
-.qm-pair-node-idx {
-  font-family: var(--qm-mono);
-  color: var(--qm-text-mute);
-}
-
-.qm-pair-node-label {
-  font-weight: 600;
-}
-
-.qm-pair-node-code {
-  font-family: var(--qm-mono);
-  font-size: var(--qm-fs-micro);
-  color: var(--qm-text-mute);
 }
 
 .qm-pair-meta {
