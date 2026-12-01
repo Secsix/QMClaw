@@ -4,7 +4,6 @@ import { useCallback, useMemo, useState } from "react";
 
 import ControlCardGrid, { type ControlCardContent } from "@/components/control/ControlCardGrid";
 import ControlHeader from "@/components/control/ControlHeader";
-import DemoProgress from "@/components/control/DemoProgress";
 import LiveExperimentPanel from "@/components/control/LiveExperimentPanel";
 import PairStateGraph from "@/components/control/PairStateGraph";
 import QubitStateGraph from "@/components/control/QubitStateGraph";
@@ -142,7 +141,6 @@ export default function ControlDashboard() {
               state={data.pairState}
               pairLabel={`${data.selectedQubit} + ${data.secondQubit}`}
             />
-            <DemoProgress job={data.demoJob} error={data.demoError} />
           </div>
         ) : (
           <QubitStateGraph
@@ -172,6 +170,7 @@ export default function ControlDashboard() {
           legacyJobs={data.legacyJobs}
           run={data.activeRun}
           demoJob={data.demoJob}
+          demoError={data.demoError}
         />
       ),
     },

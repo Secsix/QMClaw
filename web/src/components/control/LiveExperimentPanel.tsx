@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { DemoJob, LegacyJob, QuantumJob, WorkflowRun } from "@/lib/controlApi";
 import { controlApi } from "@/lib/controlApi";
+import DemoProgress from "@/components/control/DemoProgress";
 
 /**
  * 第三个图：当前正在跑什么实验 + 上一个刚跑完的实验及其结果。
@@ -28,6 +29,8 @@ interface Props {
   run?: WorkflowRun | null;
   /** 「单比特 → CZ」演示作业（每阶段自带 plot_path）。 */
   demoJob?: DemoJob | null;
+  /** 演示作业启动失败时的原因（来自控制台数据层）。 */
+  demoError?: string | null;
 }
 
 interface NodePlot {
@@ -125,6 +128,7 @@ export default function LiveExperimentPanel({
   legacyJobs,
   run,
   demoJob,
+  demoError,
 }: Props) {
   const runningLegacy = useMemo(
     () => orderJobs(legacyJobs).filter((j) => RUNNING.includes((j.status || "").toLowerCase())),
@@ -255,6 +259,25 @@ export default function LiveExperimentPanel({
           }
         />
       </div>
+
+      {/* 演示作业的阶段进度（只有阶段状态与缺证据提示；图像见下方「演示阶段图」） */}
+      {demoJob || demoError ? (
+        <div className="qm-span-all">
+          <JobCard
+            title="演示进度"
+            badge={demoJob?.status ?? "error"}
+            accent="var(--qm-accent)"
+            meta={[
+              demoJob?.job_id ? `作业 ${demoJob.job_id}` : "",
+              demoJob?.params?.qubits
+                ? `比特 ${demoJob.params.qubits.join(" + ")}`
+                : "",
+              "阶段状态来自演示作业，不是台账实测",
+            ].filter(Boolean)}
+            body={<DemoProgress job={demoJob ?? null} error={demoError} />}
+          />
+        </div>
+      ) : null}
 
       {/* 演示作业的逐步图像：workflow dryRun 不出图，这里是同族模拟实验出的图 */}
       {demoPlots.length > 0 && (

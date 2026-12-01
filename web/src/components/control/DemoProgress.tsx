@@ -1,6 +1,6 @@
 "use client";
 
-import { DemoJob, controlApi } from "@/lib/controlApi";
+import { DemoJob } from "@/lib/controlApi";
 
 /**
  * 「单比特 → CZ」演示进度。
@@ -10,6 +10,10 @@ import { DemoJob, controlApi } from "@/lib/controlApi";
  *
  * 证据来源要如实显示：单比特演练证据 source=demo/script，CZ 模拟指标
  * source=sim —— 演示值不是台账实测，界面上必须标出来。
+ *
+ * 这里只画「阶段状态 + 缺什么证据」。实验图像统一由「实验动态」卡里的
+ * 演示阶段图区块渲染（见 LiveExperimentPanel），不在这儿重复渲染 ——
+ * 状态转移图卡里出现实验图像是布局错误，不是数据问题。
  */
 
 interface Props {
@@ -102,23 +106,6 @@ export function DemoProgress({ job, error }: Props) {
               </span>
             ) : null}
             {s.error ? <span className="qm-demo-stage-err">{s.error}</span> : null}
-            {s.plot_path ? (
-              <a
-                className="qm-demo-shot"
-                href={controlApi.plotUrl(s.plot_path)}
-                target="_blank"
-                rel="noreferrer"
-                title="本阶段的实验图像（模拟数据，点击看大图）"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  className="qm-demo-shot-img"
-                  src={controlApi.plotUrl(s.plot_path)}
-                  alt={`${s.title ?? "阶段"} 实验图像`}
-                />
-                <span className="qm-demo-shot-cap">实验图像（模拟）</span>
-              </a>
-            ) : null}
           </li>
         ))}
       </ol>
