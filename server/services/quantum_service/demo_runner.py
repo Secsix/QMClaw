@@ -189,6 +189,20 @@ def collect_plot_paths(run: Dict[str, Any]) -> List[str]:
 _UNEXECUTED_NODE_STATES = {"skipped", "pending", "queued", "waiting", ""}
 
 
+def run_error_of(run: Dict[str, Any]) -> Optional[str]:
+    """这次运行真正的**失败原因**（拿不到就 None）。
+
+    执行器把 `needs_human` 的"停下来等人"也塞在基线的 `error` 字段里，
+    内容就是 `ask` 节点的提问原文。直接当失败原因显示会在界面上变成
+    "失败：是否把这颗比特…"，把设计行为报成故障。
+    """
+    status = str((run or {}).get("status") or "").strip().lower()
+    if status in ("completed", "needs_human"):
+        return None
+    text = str((run or {}).get("error") or "").strip()
+    return text or None
+
+
 def node_digest(run: Dict[str, Any]) -> str:
     """把节点执行情况压成一行（``experiment×2/contrast×2/...``），给人看覆盖率。
 
@@ -336,7 +350,7 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
             )
             run = wait_workflow(workflow_id, base=base, timeout=wait_s)
             run_status = str(run.get("status") or "")
-            run_error = str(run.get("error") or "").strip() or None
+            run_error = run_error_of(run)
             metrics = collect_metrics(run)
             plot_paths = collect_plot_paths(run)
             digest = node_digest(run)
@@ -481,7 +495,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
             )
             run = wait_workflow(workflow_id, base=base, timeout=wait_s)
             run_status = str(run.get("status") or "")
-            run_error = str(run.get("error") or "").strip() or None
+            run_error = run_error_of(run)
             metrics = collect_metrics(run)
             plot_paths = collect_plot_paths(run)
             digest = node_digest(run)

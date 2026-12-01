@@ -88,6 +88,39 @@ class TestEvidenceSourceContract(unittest.TestCase):
         self.assertTrue(any("不是台账实测" in note for note in notes))
 
 
+class TestRunErrorDiagnosis(unittest.TestCase):
+    """运行失败的诊断口径：``needs_human`` 不算失败。"""
+
+    def test_completed_run_has_no_error(self):
+        self.assertIsNone(demo_runner.run_error_of({"status": "completed", "error": None}))
+
+    def test_needs_human_question_is_not_a_failure(self):
+        # 执行器把 ask 的提问原文放在 error 字段里；直接当失败原因会显示成
+        # 「失败：是否把这颗比特的标定结果写入台账？」
+        run = {"status": "needs_human", "error": "演示结束：是否写入台账？"}
+        self.assertIsNone(demo_runner.run_error_of(run))
+
+    def test_failed_run_keeps_baseline_error(self):
+        run = {"status": "failed", "error": "r2a: 上游指标里没有可换算成 contrast 的量"}
+        self.assertIn("contrast", demo_runner.run_error_of(run) or "")
+
+    def test_node_digest_skips_unexecuted_nodes(self):
+        run = {
+            "nodes": [
+                {"type": "experiment", "status": "completed"},
+                {"type": "contrast", "status": "failed"},
+                {"type": "analyze", "status": "skipped"},
+                {"type": "print", "status": "pending"},
+            ]
+        }
+        digest = demo_runner.node_digest(run)
+        self.assertIn("experiment×1", digest)
+        self.assertIn("contrast×1", digest)
+        self.assertNotIn("analyze", digest, "skipped 的节点不该出现在执行摘要里")
+        self.assertIn("跳过2", digest)
+        self.assertIn("失败1", digest)
+
+
 class TestMetricConvertZpa(unittest.TestCase):
     def test_zpa_point_bool_is_trusted(self):
         evidence, _ = metric_convert.to_evidence({"zpa_point": True})
