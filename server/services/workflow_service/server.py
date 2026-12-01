@@ -1295,13 +1295,36 @@ class WorkflowService(BaseService):
 
         三张表都在适配器里（厂商知识），这里只负责把适配器递进去；拿不到就返回
         None，执行器按"未知、不拦"处理。
+
+        **适配器按 IR 声明的后端选**：``meta.backend == "qiskit"`` 时用模拟后端的
+        实测口径表（``qiskit_channel.SimPlanAdapter``）。否则 lqcs 那张"小时级"
+        耗时表会把 Aer 上秒级的实验全判成超时，执行器在下发前就 ``Halt``，
+        整条流程一个节点都跑不到（2026-12-01 演示复现过）。
         """
+        try:
+            from .dsl.plan import plan_ir
+        except Exception:
+            return None
+        backend = ""
+        try:
+            meta = (ir or {}).get("meta")
+            if isinstance(meta, dict):
+                backend = str(meta.get("backend") or "").strip().lower()
+        except Exception:
+            backend = ""
+        if backend == "qiskit":
+            try:
+                from .qiskit_channel import plan_adapter as _sim_plan_adapter
+
+                return plan_ir(ir, _sim_plan_adapter())
+            except Exception as exc:      # 估算失败不能挡住执行
+                _log(f"[Workflow] sim plan_ir failed: {exc}")
+                return None
         try:
             adapter = self._lqcs
         except Exception:
             return None
         try:
-            from .dsl.plan import plan_ir
             return plan_ir(ir, adapter)
         except Exception as exc:      # 统计失败不能挡住执行
             _log(f"[Workflow] plan_ir failed: {exc}")
@@ -2324,6 +2347,15 @@ class WorkflowService(BaseService):
         _backend = str(data.get("backend") or wf_context.get("backend") or "").strip().lower()
         if _backend:
             wf_context["backend"] = _backend
+            # 把后端声明也写进 IR 本体：`_plan_ir(ir)` 只拿得到 IR（看不到执行上下文），
+            # 而下发前成本估算必须知道"这是在 Aer 上跑"才能选对耗时表。
+            # 放在 IrExecutor 构造与 irHash 之前，保证两者看到的是同一份 IR。
+            if isinstance(normalized, dict):
+                meta = normalized.get("meta")
+                if not isinstance(meta, dict):
+                    meta = {}
+                    normalized["meta"] = meta
+                meta["backend"] = _backend
         executor = IrExecutor(
             self,
             normalized,

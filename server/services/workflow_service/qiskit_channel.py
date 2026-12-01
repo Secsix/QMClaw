@@ -330,6 +330,91 @@ def run_analyze(node: Any, config: Dict[str, Any], context: Dict[str, Any]) -> D
     return out
 
 
+# ── 下发前成本估算（模拟后端口径）────────────────────────────────────────────
+#
+# 为什么需要它：执行器在**任何节点跑之前**先做一次 ``_preflight``
+# （``vendor/OpenQWF/qwf/executor.py:976-995``），拿 ``svc._plan_ir(ir)`` 的计划逐条
+# 判「预计耗时 > 语句 timeout」就 ``raise Halt``。宿主原来只有 lqcs 适配器的那张
+# 耗时表（``sq.t1`` 折成 2582s、``cz.dcz`` 折成 20622s），用在 Aer 上必然误杀：
+# 整条 run 一个节点都没跑就 failed，后续全 SKIPPED。
+#
+# 这里给模拟后端一张**实测口径**的表：每个实验在 Aer 上是秒级，点数是请求自己给的。
+# 表里都是"本机实测的保守上界"，宁可报大不报小，但绝不能再报成小时级。
+
+#: 各实验在 Aer 上的基准耗时（秒，含线路构建与采样）
+SIM_SECONDS: Dict[str, float] = {
+    "iqraw": 6.0,
+    "spectroscopy": 8.0,
+    "pulsed_spec": 8.0,
+    "piamp": 8.0,
+    "t1": 10.0,
+    "ramsey": 12.0,
+    "xeb": 25.0,
+    "allxy": 12.0,
+    "single_shot": 6.0,
+    "swap": 20.0,
+    "s21": 10.0,
+    "s21_dis": 12.0,
+    "drag_calibrate": 20.0,
+    "cz.dcz": 15.0,
+}
+
+#: 认不出实验名时用的兜底耗时（秒）
+SIM_SECONDS_DEFAULT = 15.0
+
+#: 点数缺省值（与 qiskit 侧 `_build_request` 的钳位默认同量级）
+SIM_POINTS_DEFAULT = 51
+
+
+class SimPlanAdapter:
+    """给 ``vendor/OpenQWF/qwf/plan.py`` 用的**模拟后端**适配器。
+
+    vendor 只按协议取三个方法（见 ``plan.py:104-124``）：
+
+    * ``estimate_points(fn, params)`` —— 扫描点数；
+    * ``write_effects(fn, params)`` —— 会不会改硬件参数；
+    * ``estimate_runtime(fn, params)`` —— 预计耗时。
+
+    模拟后端不写任何硬件参数，点数与耗时都按请求本身估算。
+    """
+
+    def estimate_points(self, fn: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        kind = experiment_kind(fn) or ""
+        try:
+            points = int((params or {}).get("points") or SIM_POINTS_DEFAULT)
+        except (TypeError, ValueError):
+            points = SIM_POINTS_DEFAULT
+        return {
+            "points": max(2, points),
+            "note": f"qiskit 模拟：{kind or fn} 按请求点数执行（Aer 同步跑）",
+            "defaults": [],
+        }
+
+    def write_effects(self, fn: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "mode": "never",
+            "writes": [],
+            "effective": False,
+            "reason": "qiskit 模拟不改任何硬件参数（结果只回传给调用方）",
+        }
+
+    def estimate_runtime(self, fn: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        kind = experiment_kind(fn) or ""
+        base = SIM_SECONDS.get(kind, SIM_SECONDS_DEFAULT)
+        try:
+            points = int((params or {}).get("points") or SIM_POINTS_DEFAULT)
+        except (TypeError, ValueError):
+            points = SIM_POINTS_DEFAULT
+        # 身上的耗时随点数线性增长，但斜率很缓（Aer 一次采样几十毫秒）
+        seconds = round(base + max(0, points - 51) * 0.02, 1)
+        return {"seconds": seconds, "adaptive": False, "confidence": "measured"}
+
+
+def plan_adapter() -> SimPlanAdapter:
+    """给宿主 ``_plan_ir`` 用的适配器工厂（测试可直接替换本函数）。"""
+    return SimPlanAdapter()
+
+
 def execute(node: Any, context: Dict[str, Any], *,
             url: str = DEFAULT_QISKIT_URL, timeout: float = DEFAULT_TIMEOUT) -> Optional[Dict[str, Any]]:
     """按节点类型分派；不归本模块管的类型返回 ``None``（调用方原路走）。"""
