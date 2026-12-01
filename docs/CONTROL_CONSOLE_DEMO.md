@@ -233,27 +233,59 @@ curl -s "http://localhost:3002/api/quantum/demo/scenario/status?job_id=demo_2026
 以 03 阶段（`sq.iqraw`）为例，它一条 workflow 里就有：
 
 ```text
-measure c3a (iqraw) → read r3 → decide d3 → if d3.choice == "re_measure"
-                                        ├─ then: measure c3b → read r3b → say
-                                        └─ else: say
+measure c3a (iqraw) → read r3 → decide d3 (onError continue)
+  → if r3.contrast >= 0.4
+       ├─ then: measure c3b → read r3b → say
+       └─ else: say
+  → say
 ```
 
 节点覆盖表（哪一段跑哪些类型）：
 
 | 段 | 实验节点 | 其它节点 |
 |----|---------|---------|
-| 01 扫频 | `measure`×2 | `read` / `analyze` / `assert` / `say` |
-| 02 π 脉幅 | `measure`×2 | `read` / `say` / `repeat`(max 2) / `notify` |
-| 03 IQ 采集 | `measure`×2 | `read` / `decide` / `if-else` / `say` |
-| 04 T1 | `measure`×2 | `read` / `analyze` / `apply` / `say` |
-| 05 Ramsey | `measure`×2 | `read` / `analyze` / `say` / `notify` |
-| 06 XEB | `measure`×2 | `read` / `vlm` / `classify` / `say` / `ask` |
+| 01 扫频 | `measure`×2 | `analyze`×2 / `say` |
+| 02 π 脉幅 | `measure`×2（`repeat` 多跑一轮，共 3 次实验） | `analyze`×2 / `repeat`(max 2) / `say` |
+| 03 IQ 采集 | `measure`×2 | `read`×2 / `decide` / `if-else` / `say` |
+| 04 T1 | `measure`×2 | `analyze`×2 / `assert` / `apply` / `say` |
+| 05 Ramsey | `measure`×2 | `analyze`×2 / `assert` / `notify` |
+| 06 XEB | `measure`×2 | `analyze`×2 / `assert` / `vlm` / `classify` / `notify` / `ask` |
 | CZ 五段 | `measure`×2（`cz.dcz` 不同 probe） | `say` / `notify` |
 
+- `read`（对比度）**只允许紧跟 `sq.iqraw`**，其它实验一律用 `analyze`（见 §7.3.2）；
 - `classify` 带 `onError continue`：演示机上图像模型没加载（`:3007 model_loaded=false`），
   节点失败不该把整段带挂；
 - `ask` 一定放在**最后**：`ask` 节点的语义是"停下来等人"，执行器会终止其后的所有节点；
-- `assert` 全用 `else continue`：质量闸门不达标只记警告，不 fail 整条 workflow。
+- `assert` 一律 `else continue`：质量闸门不达标只记警告，不 fail 整条 workflow。
+
+### 7.3.2 剧本合法性的三条硬规矩
+
+2026-12-01 的演示事故里，前两个节点就失败、后面全部 SKIPPED，图像也只剩兜底的一张。
+根因都在剧本文本上，现在由 `server/tests/test_demo_scenario_composite.py` 的
+`TemplateLegalityTest` 守着：
+
+1. **`read` 只能接在 `sq.iqraw` 之后**。`read`（宿主 `contrast` 节点）只会从上游
+   metrics 里折 `separation` / `SNR`；扫频给的是 `f10`、幅度给 `pi_amplitude`、
+   T1 给 `T1`、Ramsey 给 `T2`、XEB 给 `gate_fidelity`，接在后面必然报
+   `上游指标里没有可换算成 contrast 的量`。
+2. **`assert` 只能比数值证据**（`t1_us` / `t2_star_us` / `xeb_gate_fidelity` / `contrast`）。
+   `freq_locked` / `amp_calibrated` 是布尔量，比较会让执行器 `Halt`。
+3. **分支条件不要依赖外部大模型**。`decide` 节点走 MiniMax，实测出现过
+   `HTTP 529 overloaded_error`；节点失败会让后续节点全 SKIPPED，即使加了
+   `onError continue`，`if d3.choice` 也会因引用不存在抛 `UndefinedRef`。
+   所以 `decide` 只当"LLM 建议"记在节点结果里，`if` 用数值证据判断。
+
+#### 成本估算按后端口径（`_plan_ir`）
+
+执行器在下发前会用宿主 `_plan_ir(ir)` 估一遍"这步预计跑多久"，超过语句 `timeout`
+就 `raise Halt`，一个节点都不会跑。这张耗时表是**厂商知识**，原先只有 lqcs 一份
+（按真机小时级估），拿来估 Aer 上的秒级实验当然全超时。
+
+现在 `_handle_run_ir` 会把后端声明写进 `IR.meta.backend`，`_plan_ir` 看到
+`qiskit` 就改用 `server/services/workflow_service/qiskit_channel.py` 里的
+`SimPlanAdapter`（每个实验 6~25 秒的实测口径，扫描点数线性微增），lqcs 路径不变。
+回归用例：`server/tests/test_workflow_sim_plan.py`。
+
 
 ### 7.4 证据来源标注（`demo` / `script` / `sim`）
 
@@ -318,13 +350,28 @@ measure c3a (iqraw) → read r3 → decide d3 → if d3.choice == "re_measure"
 
 因此图与指标都是**模拟数据**，界面上标「实验图像（模拟）」，汇报时不能当台账数据说。
 
+### 7.5.2 一段没跑完时怎么看（`node_digest` / `run_error`）
+
+演示跑完后每段会带两个诊断字段，前端「实验动态 → 演示进度」直接显示：
+
+- **`node_digest`**：这一段**真的执行过**的节点摘要，形如
+  `experiment×2／analyze×2／quality_gate×1／print×1`；被跳过的节点不算进去，
+  另记 `跳过N`；失败的另记 `失败N`。早期版本把所有节点（含 `skipped`）都算，
+  于是"只跑了 2 个节点"的段也显示成一长串，把故障藏了起来。
+- **`run_error`**：这一次 workflow 运行的失败原文（基线 `error`），例如
+  `r2a: 上游指标里没有可换算成 contrast 的量（现有键：['pi_amplitude']）`、
+  `s4(sq.t1): 预计运行 2582.8s，超过语句 timeout=240s`。
+
+`run_status` 的取值口径：`completed`（正常跑完）/ `needs_human`（末尾 `ask`
+停下来等人，属设计行为）/ `failed`（某个节点失败，后续被 SKIPPED）。
+
 ### 7.6 验收命令
 
 ```bash
 cd "server"
 python -m pytest tests/test_demo_scenario.py tests/test_demo_scenario_composite.py -q
 python -m pytest tests/test_demo_metrics_source.py tests/test_cz_metrics.py -q
-python -m pytest tests/test_workflow_qiskit_channel.py -q
+python -m pytest tests/test_workflow_qiskit_channel.py tests/test_workflow_sim_plan.py -q
 python -m pytest tests/test_demo_stages.py -q
 # 需要 qiskit 的用例（本机 qiskit 环境无 pytest，用 unittest 跑）
 python -m unittest tests.test_qiskit_cz_and_single tests.test_demo_runner_plots -v
