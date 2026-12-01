@@ -91,6 +91,21 @@ _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ROOT_DIR = Path(__file__).parent.parent.parent
 DATA_DIR = ROOT_DIR / "data" / "workflow-runs"
 
+def _local_plot_path(path: Any) -> str:
+    """把画像 URL/路径落成主机上能打开的文件路径。
+
+    qiskit 实验回的是相对 URL（``/plots/qiskit_sim_t1_xxx.png``，由 quantum_service
+    写进 ``web/public/plots``）；VLM/分类节点要的是磁盘路径，这里统一翻译一次。
+    """
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    if text.startswith("/plots/"):
+        # ROOT_DIR 是 server/；前端静态目录在仓根 web/public
+        web_public = ROOT_DIR.parent / "web" / "public"
+        return str(web_public / text.lstrip("/"))
+    return text
+
 
 def _ensure_data_dir():
     """确保数据目录存在"""
@@ -1044,18 +1059,14 @@ class WorkflowService(BaseService):
             }
         elif node_type == "image_classification":
             # 图像分类：优先用配置 imagePath；否则取依赖节点结果中的 plotPath
-            image_path = str(config.get("imagePath", "") or "")
+            image_path = _local_plot_path(config.get("imagePath", ""))
             if not image_path:
                 for dep_id in getattr(node, "depends", []) or []:
                     dep_result = (context or {}).get(dep_id) or {}
                     plot_path = dep_result.get("plotPath")
                     if plot_path:
                         plot_path = str(plot_path)
-                        if plot_path.startswith("/plots/"):
-                            web_public = Path(__file__).parent.parent.parent.parent / "web" / "public"
-                            image_path = str(web_public / plot_path.lstrip("/"))
-                        else:
-                            image_path = plot_path
+                        image_path = _local_plot_path(plot_path)
                         break
             threshold = float(config.get("reviewThreshold", 0.75) or 0.75)
             payload = {"imagePath": image_path, "threshold": threshold}
@@ -1108,18 +1119,14 @@ class WorkflowService(BaseService):
 
         elif node_type == "image_analysis":
             # 图像分析(VLM)：取上游实验 plot，转 base64 调 qubitclient 提取参数+描述
-            image_path = str(config.get("imagePath", "") or "")
+            image_path = _local_plot_path(config.get("imagePath", ""))
             if not image_path:
                 for dep_id in getattr(node, "depends", []) or []:
                     dep_result = (context or {}).get(dep_id) or {}
                     plot_path = dep_result.get("plotPath")
                     if plot_path:
                         plot_path = str(plot_path)
-                        if plot_path.startswith("/plots/"):
-                            web_public = Path(__file__).parent.parent.parent.parent / "web" / "public"
-                            image_path = str(web_public / plot_path.lstrip("/"))
-                        else:
-                            image_path = plot_path
+                        image_path = _local_plot_path(plot_path)
                         break
             if not image_path or not Path(image_path).exists():
                 return {"error": f"imagePath not found: {image_path}", "status": "failed"}
