@@ -630,6 +630,14 @@ class WorkflowService(BaseService):
         node_type = node.type
         config = node.config
 
+        # 模拟后端（backend="qiskit"）：实验在 Aer 上真跑，read/analyze 用实跑指标换算。
+        # 不加这个标记的流程完全走原路径，行为不变。见 qiskit_channel.py 模块文档。
+        if str(getattr(workflow, "context", {}).get("backend") or "").lower() == "qiskit":
+            from .qiskit_channel import execute as _qiskit_execute
+            handled = _qiskit_execute(node, context or {})
+            if handled is not None:
+                return handled
+
         if node_type == "experiment":
             url = f"{self._quantum_service_url}/execute"
             # 由 fn + qubit + params 拼出可执行代码，并解析 {{变量}} 引用
@@ -2305,6 +2313,10 @@ class WorkflowService(BaseService):
         trace_id, _trace_new = _ensure_trace(data, headers=getattr(self, "headers", None))
         wf_context = dict(data.get("context") or {})
         wf_context.setdefault("trace_id", trace_id)
+        # 模拟后端标记：写入上下文后由 _execute_via_http 分派到 qiskit 通道
+        _backend = str(data.get("backend") or wf_context.get("backend") or "").strip().lower()
+        if _backend:
+            wf_context["backend"] = _backend
         executor = IrExecutor(
             self,
             normalized,
@@ -2320,7 +2332,7 @@ class WorkflowService(BaseService):
 
         workflow = self._workflows.get(executor.workflow_id)
 
-        def _start_executor(lease_id: str = "") -> None:
+        def _start_executor(lease_id: str = "", lock_held: bool = True) -> None:
             if workflow is not None:
                 workflow.status = NodeStatus.RUNNING
             with self._leased_lock:
@@ -2344,13 +2356,30 @@ class WorkflowService(BaseService):
                         if lease_id:
                             # 租约交还：task_queue 据此让下一个排队 workflow 进来
                             self._lease_release(lease_id)
-                        else:
+                        elif lock_held:
+                            # 只有真的拿到过硬件锁才释放（模拟后端不占锁，
+                            # 误 release 会 RuntimeError 把守护线程打断）
                             self._hardware_lock.release()
                     with self._leased_lock:
                         self._leased_workflows.pop(executor.workflow_id, None)
 
             threading.Thread(target=_run, daemon=True,
                              name=f"ir-{executor.workflow_id}").start()
+
+        # 模拟后端（qiskit）：实验在 Aer 上真跑，但不是真机 —— 既不占真机租约，
+        # 也不该挤进排队列表，所以直接起线程走 qiskit 通道（lock_held=False）。
+        if wf_context.get("backend") == "qiskit":
+            _start_executor(lock_held=False)
+            return {
+                "ok": True,
+                "workflowId": executor.workflow_id,
+                "status": "running",
+                "dryRun": False,
+                "backend": "qiskit",
+                "irHash": ir_hash(normalized),
+                "trace_id": trace_id,
+                "warnings": [d for d in diags if d.get("level") != "error"],
+            }
 
         # 干跑不碰硬件，不用排队
         if dry_run:
