@@ -110,16 +110,25 @@ def submit_workflow(
     base: Optional[str] = None,
     timeout: float = WORKFLOW_HTTP_TIMEOUT,
     dry_run: bool = True,
+    backend: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    """parse_qwf → run_ir，返回 ``(workflow_id, started)``。"""
+    """parse_qwf → run_ir，返回 ``(workflow_id, started)``。
+
+    ``backend="qiskit"`` 会让宿主 workflow_service 把实验/读出/分析节点改走
+    本地 qiskit 通道（``server/services/workflow_service/qiskit_channel.py``），
+    这样在没有真机的机器上也能**真跑**整条剧本（dryRun 只给合成指标，演示不用）。
+    """
     root = (base or workflow_base()).rstrip("/")
     parsed = _http_json(f"{root}/workflows/parse_qwf", {"text": text}, timeout=timeout)
     if not parsed.get("ok"):
         raise RuntimeError(f"parse_qwf 失败：{parsed.get('error') or parsed}")
     ir = parsed.get("ir") or {}
+    context: Dict[str, Any] = {"qubit": qubit}
+    if backend:
+        context["backend"] = backend
     started = _http_json(
         f"{root}/workflows/run_ir",
-        {"ir": ir, "context": {"qubit": qubit}, "dryRun": bool(dry_run)},
+        {"ir": ir, "context": context, "dryRun": bool(dry_run), "backend": backend or ""},
         timeout=timeout,
     )
     if not started.get("ok"):
@@ -157,6 +166,34 @@ def collect_metrics(run: Dict[str, Any]) -> Dict[str, Any]:
             if key not in metrics and isinstance(value, (int, float, bool)):
                 metrics[key] = value
     return metrics
+
+
+def collect_plot_paths(run: Dict[str, Any]) -> List[str]:
+    """从运行节点里收集实验图像路径（去重、保序）。
+
+    qiskit 通道的实验节点把图放在 ``result.plotPath``（同时进 ``artifacts.plot``），
+    这里两处都认，保证宿主换结构时也不至于丢图。
+    """
+    paths: List[str] = []
+    for node in run.get("nodes") or []:
+        result = node.get("result") if isinstance(node.get("result"), dict) else {}
+        artifacts = result.get("artifacts") if isinstance(result.get("artifacts"), dict) else {}
+        for candidate in (result.get("plotPath"), artifacts.get("plot")):
+            text = str(candidate or "").strip()
+            if text and text not in paths:
+                paths.append(text)
+    return paths
+
+
+def node_digest(run: Dict[str, Any]) -> str:
+    """把节点执行情况压成一行（``experiment×2/contrast×2/...``），给人看覆盖率。"""
+    counts: Dict[str, int] = {}
+    for node in run.get("nodes") or []:
+        ntype = str(node.get("type") or node.get("nodeType") or "").strip()
+        if not ntype:
+            continue
+        counts[ntype] = counts.get(ntype, 0) + 1
+    return "／".join(f"{k}×{v}" for k, v in counts.items())
 
 
 # ── 证据换算 ───────────────────────────────────────────────────────────────
@@ -243,76 +280,65 @@ def write_evidence(
 
 
 def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
-    """单比特阶段：提交 QWF（dryRun 演练）→ 换算指标 → 写演练证据。
+    """单比特阶段：QWF 通过宿主 qiskit 通道**真跑**（dryRun=False）→ 指标换算证据 → 写演练证据。
 
-    另外在同一阶段用 qiskit 模拟后端跑一遍同族实验取图（dryRun 不出图）。
+    指标、图像都取自这一次 workflow 运行（``backend=qiskit``：实验节点在宿主里
+    改走 :3003 ``/qiskit/run``，read/analyze 节点从上游指标本地换算）。只有
+    workflow 完全没给指标/图时才回退成"单条本进程模拟实验"，并在 notes 里说明。
     """
-    from .experiments import ExperimentRequest, run_experiment
-
     qubit = stage["qubits"][0]
     mode = job["params"]["mode"]
+    base = job["params"].get("workflow_base")
+    wait_s = float(job["params"].get("workflow_timeout") or WORKFLOW_WAIT_TIMEOUT)
     notes: List[str] = []
     metrics: Dict[str, Any] = {}
     workflow_id: Optional[str] = None
     run_status: Optional[str] = None
-    plot_path: Optional[str] = None
+    plot_paths: List[str] = []
+    node_digest_text = ""
+    fell_back = False
 
     if mode == "run":
         try:
             workflow_id, _started = submit_workflow(
                 stage["qwf"],
                 qubit,
-                base=job["params"].get("workflow_base"),
-                dry_run=True,
+                base=base,
+                dry_run=False,
+                backend="qiskit",
             )
-            run = wait_workflow(
-                workflow_id,
-                base=job["params"].get("workflow_base"),
-                timeout=float(job["params"].get("workflow_timeout") or WORKFLOW_WAIT_TIMEOUT),
+            notes.append(
+                f"QWF 已提交（workflowId={workflow_id}，backend=qiskit：实验节点改走宿主 qiskit 通道真跑）"
             )
+            run = wait_workflow(workflow_id, base=base, timeout=wait_s)
             run_status = str(run.get("status") or "")
             metrics = collect_metrics(run)
+            plot_paths = collect_plot_paths(run)
+            digest = node_digest(run)
+            node_digest_text = digest
+            if digest:
+                notes.append(f"节点执行：{digest}")
             notes.append(
-                f"QWF 已提交（workflowId={workflow_id}，dryRun 演练不碰硬件），运行状态 {run_status or '未知'}"
+                f"运行状态 {run_status or '未知'}｜数值指标 {len(metrics)} 个｜图像 {len(plot_paths)} 张"
             )
+            if run_status == "needs_human":
+                notes.append("末尾 ask 节点停在 needs_human：演示到此等人拍板（不是失败）")
+            elif run_status not in ("completed", "needs_human"):
+                notes.append(f"运行未走完（{run_status}）：证据只按已拿到的指标写，缺的不补")
         except Exception as exc:  # noqa: BLE001 —— 后端不可用不该让整条演示挂掉
             notes.append(f"QWF 提交/运行未成功：{exc}")
     else:
         notes.append("script 模式：不提交 QWF，直接用脚本口径证据")
 
-    # 演练阶段还要出图：workflow dryRun 只给合成指标、不出图（上游门面在 vendor 里改不动），
-    # 所以同一个实验再在本进程用 qiskit 模拟后端跑一遍取图。图是模拟数据，不是台账实测。
-    sim_metrics: Dict[str, Any] = {}
-    kind = SIM_KIND_BY_FN.get(str(stage.get("fn") or ""))
-    if kind:
-        try:
-            request = ExperimentRequest(
-                kind=kind,
-                qubits=(qubit,),
-                params={},
-                do_plot=False,
-                report_dataset=False,
-            )
-            outcome = run_experiment(service, request, backend="qiskit")
-            result = outcome["result"] if isinstance(outcome, dict) else outcome
-            if result.ok:
-                plot_path = result.plot_path
-                sim_metrics = dict(result.metrics or {})
-                notes.append(f"同族模拟实验 {kind} 已出图（qiskit 模拟，不是台账实测）")
-            else:
-                notes.append(f"模拟实验 {kind} 未成功：{result.error or result.status}")
-        except Exception as exc:  # noqa: BLE001 —— 出图失败不该让整条演示挂掉
-            notes.append(f"模拟实验 {kind} 未成功：{exc}")
-
-    # 证据只认**本次 qiskit 实跑**的指标。workflow dryRun 给的是上游写死的合成值
-    # （vendor/OpenQWF/qwf/const.py 的 FN_METRICS），它只用来留流程图与运行记录，
-    # 不能当实测指标写进状态机。
-    workflow_metrics = dict(metrics)
-    if sim_metrics:
-        metrics = dict(sim_metrics)
-        notes.append("证据指标取自本次 qiskit 实跑（dryRun 的合成值只留作流程图/运行记录）")
-    else:
-        notes.append("同族模拟实验没有出指标：本次阶段不写证据（缺就是缺）")
+    if mode == "run" and not metrics:
+        # 兜底：workflow 一个指标都没给（服务没重启到带 qiskit 通道的版本等），
+        # 就用本进程单条模拟实验把图和指标补上，并在 notes 里标注来源。
+        fell_back = True
+        fb_metrics, fb_plot, fb_notes = _single_sim_fallback(service, stage, qubit)
+        notes.extend(fb_notes)
+        metrics = fb_metrics
+        if fb_plot:
+            plot_paths = plot_paths or [fb_plot]
 
     missing: List[str] = []
     if mode == "run":
@@ -322,7 +348,6 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         evidence, ev_notes = evidence_from_script(stage)
         source = "script"
     notes.extend(ev_notes)
-    degraded = bool(missing)
     written = write_evidence(
         service,
         qubit,
@@ -339,50 +364,122 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         "evidence_write": written,
         "notes": notes,
         "metrics": metrics,
-        "sim_metrics": sim_metrics,
-        "workflow_metrics": workflow_metrics,
+        "sim_metrics": metrics if fell_back else {},
+        "workflow_metrics": {} if fell_back else dict(metrics),
         "evidence_missing": missing,
-        "degraded": degraded,
-        "plot_path": plot_path,
+        "degraded": bool(missing),
+        "plot_path": plot_paths[0] if plot_paths else None,
+        "plot_paths": plot_paths,
+        "node_digest": node_digest_text or None,
         "workflow_id": workflow_id,
         "run_status": run_status,
     }
 
 
+def _single_sim_fallback(
+    service: Any,
+    stage: Dict[str, Any],
+    qubit: str,
+) -> Tuple[Dict[str, Any], Optional[str], List[str]]:
+    """兜底：在本进程用 qiskit 跑一条同族实验，返回 ``(metrics, plot_path, notes)``。"""
+    from .experiments import ExperimentRequest, run_experiment
+
+    notes: List[str] = []
+    kind = SIM_KIND_BY_FN.get(str(stage.get("fn") or ""))
+    if not kind:
+        return {}, None, ["兜底模拟实验：该阶段没有对应的 qiskit 实验词表项，跳过"]
+    try:
+        request = ExperimentRequest(
+            kind=kind,
+            qubits=(qubit,),
+            params={},
+            do_plot=False,
+            report_dataset=False,
+        )
+        outcome = run_experiment(service, request, backend="qiskit")
+        result = outcome["result"] if isinstance(outcome, dict) else outcome
+        if not result.ok:
+            return {}, None, [f"兜底模拟实验 {kind} 未成功：{result.error or result.status}"]
+        notes.append(
+            f"兜底：workflow 没给指标，改用本进程单条模拟实验 {kind}（不是复合剧本，图仅一张）"
+        )
+        return dict(result.metrics or {}), result.plot_path, notes
+    except Exception as exc:  # noqa: BLE001 —— 兜底失败不该让整条演示挂掉
+        return {}, None, [f"兜底模拟实验 {kind} 未成功：{exc}"]
+
+
 def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
-    """CZ 阶段：用 qiskit 模拟后端跑 cz.dcz，指标写进 pair 命名空间的演练证据。"""
+    """CZ 阶段：QWF 通过 qiskit 通道真跑（标定 + 复测），指标写进 pair 命名空间的演练证据。
+
+    走不通时回退成一条直接调用的 ``cz.dcz`` 模拟实验；两条路径的证据都标
+    ``source=sim`` —— 模拟后端算得再准也不是台账真机实测。
+    """
     from .experiments import ExperimentRequest, run_experiment
 
     pair = list(stage["qubits"])
     coupler = stage.get("coupler") or job["params"].get("coupler")
     probe = stage.get("probe") or "full"
+    base = job["params"].get("workflow_base")
+    wait_s = float(job["params"].get("workflow_timeout") or WORKFLOW_WAIT_TIMEOUT)
     notes: List[str] = []
     metrics: Dict[str, Any] = {}
+    plot_paths: List[str] = []
+    workflow_id: Optional[str] = None
+    run_status: Optional[str] = None
+    run_id: Optional[str] = None
+    node_digest_text = ""
     source = "sim"
-    plot_path: Optional[str] = None
 
-    if probe == "zpa":
-        # 模拟后端现在能算 zpa（扫耦合器相位旋钮 + 干涉序列实测条件相位），
-        # 所以和别的探针一样走 qiskit，不再用脚本口径假装测过。
-        params = {"probe": probe}
-    else:
-        params = {"probe": probe, "phase_points": CZ_PHASE_POINTS}
+    qwf = stage.get("qwf")
+    if qwf:
+        try:
+            workflow_id, _started = submit_workflow(
+                qwf,
+                pair[0],
+                base=base,
+                dry_run=False,
+                backend="qiskit",
+            )
+            run = wait_workflow(workflow_id, base=base, timeout=wait_s)
+            run_status = str(run.get("status") or "")
+            metrics = collect_metrics(run)
+            plot_paths = collect_plot_paths(run)
+            digest = node_digest(run)
+            node_digest_text = digest
+            if digest:
+                notes.append(f"节点执行：{digest}")
+            notes.append(
+                f"CZ 阶段 QWF（workflowId={workflow_id}，probe={probe}）运行状态 {run_status or '未知'}"
+                f"｜指标 {len(metrics)} 个｜图像 {len(plot_paths)} 张"
+            )
+            run_id = workflow_id
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"CZ 阶段 QWF 未跑通：{exc}")
 
-    request = ExperimentRequest(
-        kind="cz.dcz",
-        qubits=tuple(pair),
-        params=params,
-        do_plot=False,
-        coupler=coupler,
-        report_dataset=False,
-    )
-    outcome = run_experiment(service, request, backend="qiskit")
-    result = outcome["result"] if isinstance(outcome, dict) else outcome
-    if not result.ok:
-        raise RuntimeError(f"CZ 模拟执行失败：{result.error or result.status}")
-    metrics = dict(result.metrics or {})
-    plot_path = result.plot_path
-    run_id = result.run_id
+    if not metrics:
+        if probe == "zpa":
+            params = {"probe": probe}
+        else:
+            params = {"probe": probe, "phase_points": CZ_PHASE_POINTS}
+        request = ExperimentRequest(
+            kind="cz.dcz",
+            qubits=tuple(pair),
+            params=params,
+            do_plot=False,
+            coupler=coupler,
+            report_dataset=False,
+        )
+        outcome = run_experiment(service, request, backend="qiskit")
+        result = outcome["result"] if isinstance(outcome, dict) else outcome
+        if not result.ok:
+            raise RuntimeError(f"CZ 模拟执行失败：{result.error or result.status}")
+        metrics = dict(result.metrics or {})
+        if result.plot_path:
+            plot_paths = plot_paths or [result.plot_path]
+        run_id = result.run_id
+        run_status = result.status
+        notes.append("兜底：改用本进程单条 cz.dcz 模拟实验（QWF 没给指标）")
+
     derived, derived_notes = _to_evidence(metrics)
     notes.extend(derived_notes)
     key = stage.get("evidence_key")
@@ -412,13 +509,15 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
         "evidence_write": written,
         "notes": notes,
         "metrics": metrics,
-        "sim_metrics": metrics if source == "sim" else {},
+        "sim_metrics": metrics,
         "workflow_metrics": {},
         "evidence_missing": missing,
         "degraded": bool(missing),
-        "plot_path": plot_path,
-        "workflow_id": None,
-        "run_status": "qiskit_completed",
+        "plot_path": plot_paths[0] if plot_paths else None,
+        "plot_paths": plot_paths,
+        "node_digest": node_digest_text or None,
+        "workflow_id": workflow_id,
+        "run_status": run_status or "qiskit_completed",
     }
 
 

@@ -77,8 +77,19 @@ STAGE_WANTED_EVIDENCE: Dict[int, Tuple[str, ...]] = {
 }
 
 #: QWF 文本模板（``__QUBIT__`` 会被替换成比特名）
+#:
+#: 每个阶段都是**复合剧本**：至少两个实验，并把宿主支持的节点类型铺开
+#: （experiment / contrast / analyze / quality_gate / print / notify /
+#: adjust_params / decision / image_analysis / image_classification / ask），
+#: 再用 ``if`` 分支与 ``repeat`` 有限循环把它们串起来。
+#:
+#: 两条硬约束（写模板前必须知道）：
+#:
+#: * ``ask`` 一定返回 ``needs_human``，执行器会**终止后面的所有节点** ⇒ 只能放最后；
+#: * 节点失败默认 ``halt``（后续 pending 全部 SKIPPED）⇒ 可能失败的节点要么放末尾，
+#:   要么显式 ``onError continue``（``classify`` 就属于这种：演示机 :3007 模型未加载）。
 QWF_TEMPLATES: Dict[int, str] = {
-    1: """# 演示第 1 阶段：扫频找 f10
+    1: """# 演示第 1 阶段：扫频找 f10（粗扫 → 读出 → 分析 → 细扫 → 断言 → 播报）
 workflow demo01_spectroscopy {
   meta {
     name        "demo01_spectroscopy"
@@ -89,141 +100,254 @@ workflow demo01_spectroscopy {
     qubit "__QUBIT__"
   }
   budget {
-    max_wall     5m
-    max_writes   2
-    max_datasets 2
+    max_wall     10m
+    max_writes   6
+    max_datasets 4
   }
-  measure as s1 {
+  measure as s1a {
     fn      sq.spectroscopy
     qubit   $env.qubit
     timeout 120
-    note    "演示：扫频，找到 f10 才算频率锁定"
+    params {
+      span_mhz 400
+      points   101
+    }
+    note    "粗扫：全频段找谐振峰"
   }
-  say "spectroscopy 完成：数据集 ${s1.dataset}"
+  read s1a as r1a { kind IQraw  threshold 0.3 }
+  analyze s1a as a1 { command "qter.fitData(do_plot=False)" }
+  measure as s1b {
+    fn      sq.spectroscopy
+    qubit   $env.qubit
+    timeout 120
+    params {
+      span_mhz 40
+      points   201
+    }
+    note    "细扫：在粗扫峰位附近加密"
+  }
+  read s1b as r1b { kind IQraw  threshold 0.3 }
+  assert r1b.contrast >= 0.1 else continue as g1
+  say "扫频完成：粗扫 contrast=${r1a.contrast}｜细扫 contrast=${r1b.contrast}｜数据集 ${s1b.dataset}"
 }
 """,
-    2: """# 演示第 2 阶段：幅度扫描标定 pi 脉冲
+    2: """# 演示第 2 阶段：幅度扫描（粗扫 → repeat 有限循环加密 → 播报）
 workflow demo02_piamp {
   meta {
     name        "demo02_piamp"
     description "幅度扫描标定 π 脉冲（amp_calibrated）"
-    tags        ["demo", "piamp"]
+    tags        ["demo", "piamp", "loop"]
   }
   env {
     qubit "__QUBIT__"
   }
   budget {
-    max_wall     8m
-    max_writes   2
-    max_datasets 2
+    max_wall     12m
+    max_writes   8
+    max_datasets 6
   }
-  measure as s2 {
+  measure as s2a {
     fn      sq.piamp
     qubit   $env.qubit
-    timeout 300
-    note    "演示：幅度扫描，最优幅度即 π 脉冲幅度"
+    timeout 240
+    params {
+      points 25
+    }
+    note    "粗扫：找到 π 脉冲幅度大概位置"
   }
-  say "piamp 完成：数据集 ${s2.dataset}"
+  read s2a as r2a { kind IQraw  threshold 0.4 }
+  repeat max 2 stop_when r2a.contrast >= 0.85 export r2b {
+    measure as s2b {
+      fn      sq.piamp
+      qubit   $env.qubit
+      timeout 240
+      params {
+        points 41
+      }
+      note    "加密：在粗扫最优点附近细化"
+    }
+    read s2b as r2b { kind IQraw  threshold 0.4 }
+    say "加密一轮：contrast=${r2b.contrast}（数据集 ${s2b.dataset}）"
+  }
+  say "piamp 完成：初始 contrast=${r2a.contrast}｜最优幅度见运行记录"
 }
 """,
-    3: """# 演示第 3 阶段：iqraw 测态区分度（contrast）
+    3: """# 演示第 3 阶段：iqraw 态区分度（读出 → LLM 决策 → if/else 分支 → 再测）
 workflow demo03_iqraw {
   meta {
     name        "demo03_iqraw"
     description "iqraw 测态区分度（state_discriminated）"
-    tags        ["demo", "iqraw", "contrast"]
-  }
-  env {
-    qubit "__QUBIT__"
-  }
-  budget {
-    max_wall     5m
-    max_writes   2
-    max_datasets 2
-  }
-  measure as c3 {
-    fn      sq.iqraw
-    qubit   $env.qubit
-    timeout 120
-    note    "演示：只重写 discriminator，不动 f10 / 幅度"
-  }
-  say "iqraw 完成：数据集 ${c3.dataset}（区分度由实验指标给出，脚本不做二次分析）"
-}
-""",
-    4: """# 演示第 4 阶段：T1（相干时间的一半证据）
-workflow demo04_t1 {
-  meta {
-    name        "demo04_t1"
-    description "测 T1（coherence_measured 的一半）"
-    tags        ["demo", "t1"]
-  }
-  env {
-    qubit "__QUBIT__"
-  }
-  budget {
-    max_wall     90m
-    max_writes   2
-    max_datasets 2
-  }
-  measure as s4 {
-    fn      sq.t1
-    qubit   $env.qubit
-    timeout 4200
-    note    "演示：T1 必须固定 zpa 才是 1D 时间扫描"
-  }
-  say "T1 完成：数据集 ${s4.dataset}"
-}
-""",
-    5: """# 演示第 5 阶段：Ramsey 测 T2*
-workflow demo05_ramsey {
-  meta {
-    name        "demo05_ramsey"
-    description "Ramsey 测 T2*（与 T1 一起达标 → coherence_measured）"
-    tags        ["demo", "ramsey", "t2"]
+    tags        ["demo", "iqraw", "decide", "branch"]
   }
   env {
     qubit "__QUBIT__"
   }
   budget {
     max_wall     10m
-    max_writes   2
-    max_datasets 2
+    max_writes   8
+    max_datasets 4
   }
-  measure as s5 {
-    fn      sq.ramsey_df
+  measure as c3a {
+    fn      sq.iqraw
     qubit   $env.qubit
-    timeout 300
-    note    "演示：Ramsey 自由演化，拟合 T2*"
+    timeout 120
+    params {
+      samples 120
+    }
+    note    "演示：重写 discriminator"
   }
-  say "Ramsey 完成：数据集 ${s5.dataset}"
+  read c3a as r3 { kind IQraw  threshold 0.4 }
+  decide "当前对比度 ${r3.contrast}，是复测 iqraw 还是直接进 T1" as d3 {
+    mode    "intent"
+    choices ["re_measure", "go_t1"]
+    from    ["$r3"]
+  }
+  if d3.choice == "re_measure" {
+    measure as c3b {
+      fn      sq.iqraw
+      qubit   $env.qubit
+      timeout 120
+      note    "决策=re_measure：复测一次"
+    }
+    read c3b as r3b { kind IQraw  threshold 0.4 }
+    say "分支=re_measure：复测 contrast=${r3b.contrast}｜数据集 ${c3b.dataset}"
+  }
+  else {
+    say "分支=go_t1：对比度够用，直接进 T1"
+  }
+  say "决策=${d3.choice}｜初始 contrast=${r3.contrast}｜数据集 ${c3a.dataset}"
 }
 """,
-    6: """# 演示第 6 阶段：XEB 门保真度
-workflow demo06_xeb {
+    4: """# 演示第 4 阶段：T1（实验 → 读出 → 分析 → 建议参数 → 播报）
+workflow demo04_t1 {
   meta {
-    name        "demo06_xeb"
-    description "XEB 门保真度（characterized 的最后一环）"
-    tags        ["demo", "xeb"]
+    name        "demo04_t1"
+    description "测 T1（coherence_measured 的一半）"
+    tags        ["demo", "t1", "apply"]
   }
   env {
     qubit "__QUBIT__"
   }
   budget {
-    max_wall     40m
-    max_writes   2
-    max_datasets 2
+    max_wall     20m
+    max_writes   6
+    max_datasets 4
+  }
+  measure as s4 {
+    fn      sq.t1
+    qubit   $env.qubit
+    timeout 240
+    params {
+      points 41
+    }
+    note    "T1 是固定 zpa 的 1D 时间扫描"
+  }
+  read s4 as r4 { kind IQraw  threshold 0.3 }
+  analyze s4 as a4 { command "qter.fitData(do_plot=False)" }
+  measure as s4b {
+    fn      sq.t1
+    qubit   $env.qubit
+    timeout 240
+    params {
+      points 61
+    }
+    note    "复测：加密时间轴再扫一遍，看 T1 是否稳"
+  }
+  read s4b as r4b { kind IQraw  threshold 0.3 }
+  say "T1 复测：数据集 ${s4b.dataset}｜contrast=${r4b.contrast}"
+  apply {
+    t1_note "demo：只记录建议值，不下发硬件"
+  } as p4
+  say "T1 完成：数据集 ${s4.dataset}｜contrast=${r4.contrast}｜建议参数已记录（未写硬件）"
+}
+""",
+    5: """# 演示第 5 阶段：Ramsey 测 T2*（实验 → 读出 → 分析 → 通知）
+workflow demo05_ramsey {
+  meta {
+    name        "demo05_ramsey"
+    description "Ramsey 测 T2*（与 T1 一起达标 → coherence_measured）"
+    tags        ["demo", "ramsey", "notify"]
+  }
+  env {
+    qubit "__QUBIT__"
+  }
+  budget {
+    max_wall     12m
+    max_writes   6
+    max_datasets 4
+  }
+  measure as s5 {
+    fn      sq.ramsey_df
+    qubit   $env.qubit
+    timeout 240
+    params {
+      points 41
+    }
+    note    "Ramsey 自由演化，拟合 T2*"
+  }
+  read s5 as r5 { kind IQraw  threshold 0.3 }
+  analyze s5 as a5 { command "qter.fitData(do_plot=False)" }
+  measure as s5b {
+    fn      sq.ramsey_df
+    qubit   $env.qubit
+    timeout 240
+    params {
+      points 61
+    }
+    note    "复测：换更密的时间轴，看 T2* 是否稳"
+  }
+  read s5b as r5b { kind IQraw  threshold 0.3 }
+  say "Ramsey 复测：数据集 ${s5b.dataset}｜contrast=${r5b.contrast}"
+  say "Ramsey 完成：数据集 ${s5.dataset}｜contrast=${r5.contrast}｜T2* 证据已出" channel notify
+}
+""",
+    6: """# 演示第 6 阶段：XEB + 图像分析 + 图像分类 + 人工确认（节点类型收尾）
+#
+# classify 在演示机上必然失败（:3007 模型未加载），所以显式 onError continue；
+# ask 会把流程收成 needs_human —— 这是"演示结束、等人拍板"，不是失败。
+workflow demo06_xeb {
+  meta {
+    name        "demo06_xeb"
+    description "XEB 门保真度（characterized 的最后一环）+ VLM/分类/人工确认"
+    tags        ["demo", "xeb", "vlm", "classify", "ask"]
+  }
+  env {
+    qubit "__QUBIT__"
+  }
+  budget {
+    max_wall     15m
+    max_writes   6
+    max_datasets 4
   }
   measure as s6 {
     fn      sq.xeb
     qubit   $env.qubit
-    timeout 1500
-    note    "演示：随机化基准，得到门保真度"
+    timeout 240
+    params {
+      depth 8
+    }
+    note    "随机化基准，得到门保真度"
   }
-  say "XEB 完成：数据集 ${s6.dataset}"
+  read s6 as r6 { kind IQraw  threshold 0.3 }
+  measure as s6b {
+    fn      sq.xeb
+    qubit   $env.qubit
+    timeout 240
+    params {
+      depth 12
+    }
+    note    "复测：更深一层随机线路，看保真度是否随深度掉得太快"
+  }
+  read s6b as r6b { kind IQraw  threshold 0.3 }
+  vlm $s6.artifacts.plot as v6 { family "xeb" }
+  classify $s6.artifacts.plot as k6 { threshold 0.75  onError continue }
+  say "XEB 完成：数据集 ${s6.dataset}｜复测 ${s6b.dataset}｜contrast=${r6.contrast}｜图像分析已记录" channel notify
+  ask "演示结束：是否把这颗比特的标定结果写入台账？" as q6 {
+    options ["写入台账", "只留演练记录"]
+  }
 }
 """,
 }
-
 
 # ── CZ 阶段 ────────────────────────────────────────────────────────────────
 
@@ -280,6 +404,77 @@ CZ_STAGES: Tuple[Dict[str, Any], ...] = (
         "note": "模拟后端跑 cz.dcz(probe=fidelity)，保真度来自 qiskit 模拟（source=sim）。",
     },
 )
+
+
+#: CZ 阶段的 QWF 模板（``__Q0__`` / ``__Q1__`` / ``__COUPLER__`` / ``__PROBE__``）
+#:
+#: 每段跑两次同一个 probe：第一次是标定，第二次是复测确认 —— 一次演示里
+#: CZ 也是「多个实验 + 播报」，不是单条干跑。
+_CZ_TEMPLATE = """# CZ 阶段：{title}（probe={probe}，标定 + 复测）
+workflow {wid} {{
+  meta {{
+    name        "{wid}"
+    description "{title}（{probe}）"
+    tags        ["demo", "cz", "{probe}"]
+  }}
+  budget {{
+    max_wall     20m
+    max_writes   8
+    max_datasets 6
+  }}
+  measure as {wid}_a {{
+    fn      cz.dcz
+    qubits  ["__Q0__", "__Q1__"]
+    coupler "__COUPLER__"
+    timeout 240
+    params {{
+      probe "{probe}"
+    }}
+    note    "标定：{probe} 探针"
+  }}
+  say "CZ/{probe} 标定完成：数据集 ${{{wid}_a.dataset}}"
+  measure as {wid}_b {{
+    fn      cz.dcz
+    qubits  ["__Q0__", "__Q1__"]
+    coupler "__COUPLER__"
+    timeout 240
+    params {{
+      probe "{probe}"
+    }}
+    note    "复测：同一 probe 再跑一次确认"
+  }}
+  say "CZ/{probe} 复测完成：数据集 ${{{wid}_b.dataset}}" channel notify
+}}
+"""
+
+#: probe → 模板文本（probe 与 ``CZ_STAGES`` 的 probe 一一对应）
+CZ_QWF_TEMPLATES: Dict[str, str] = {
+    probe: _CZ_TEMPLATE.format(
+        title=title,
+        probe=probe,
+        wid=f"cz_{probe}",
+    )
+    for probe, title in (
+        ("zpa", "CZ 零点扫描"),
+        ("phase", "CZ 相位标定"),
+        ("frame", "CZ 框架校正"),
+        ("leakage", "CZ 泄漏检查"),
+        ("fidelity", "CZ 门保真度"),
+    )
+}
+
+
+def cz_stage_qwf(probe: str, qubits: "Sequence[str]", coupler: Optional[str]) -> str:
+    """把某 CZ 阶段的 QWF 模板填上比特名与耦合器名。"""
+    names = list(qubits or ())
+    q0 = names[0] if names else "q0"
+    q1 = names[1] if len(names) > 1 else "q1"
+    return (
+        CZ_QWF_TEMPLATES[probe]
+        .replace("__Q0__", q0)
+        .replace("__Q1__", q1)
+        .replace("__COUPLER__", coupler or "")
+    )
 
 
 # ── 剧本拼装 ───────────────────────────────────────────────────────────────
@@ -342,7 +537,7 @@ def build_scenario(
                     "stage": None,
                     "title": cz["title"],
                     "fn": "cz.dcz",
-                    "qwf": None,
+                    "qwf": cz_stage_qwf(cz["probe"], pair, coupler),
                     "script_evidence": dict(cz.get("script_evidence") or {}),
                     "wanted_evidence": [cz["evidence_key"]],
                     "evidence_key": cz["evidence_key"],
