@@ -454,13 +454,24 @@ class WorkflowService(BaseService):
         value = cfg.get("value")
         if value is None:
             candidates = list(node.depends or []) + [k for k in context if k not in (node.depends or [])]
+            # 指标名可能与上游产出的原始名不同义（如 cz_gate_fidelity ↔ cz_gate_fidelity_avg）
+            try:
+                from ..common.metrics import metric_lookup_candidates as _metric_candidates
+                metric_keys = _metric_candidates(metric)
+            except Exception:  # noqa: BLE001 — 查不到就退回精确名
+                metric_keys = [metric]
             for dep_id in candidates:
                 res = context.get(dep_id)
                 if not isinstance(res, dict):
                     continue
                 for bucket in (res, res.get("metrics") or {}):
-                    if isinstance(bucket, dict) and bucket.get(metric) is not None:
-                        value = bucket[metric]
+                    if not isinstance(bucket, dict):
+                        continue
+                    for mk in metric_keys:
+                        if bucket.get(mk) is not None:
+                            value = bucket[mk]
+                            break
+                    if value is not None:
                         break
                 if value is not None:
                     break
@@ -1810,14 +1821,25 @@ class WorkflowService(BaseService):
                 value = context[key]
                 break
         if value is None:
+            try:
+                from ..common.metrics import metric_lookup_candidates as _metric_candidates
+                metric_keys = _metric_candidates(metric)
+            except Exception:  # noqa: BLE001
+                metric_keys = [metric]
             for res in context.values():
                 if isinstance(res, dict):
                     bucket = res.get("metrics") or {}
-                    if isinstance(bucket, dict) and metric in bucket:
-                        value = bucket[metric]
-                        break
-                    if metric in res and not isinstance(res[metric], (dict, list)):
-                        value = res[metric]
+                    if isinstance(bucket, dict):
+                        for mk in metric_keys:
+                            if mk in bucket:
+                                value = bucket[mk]
+                                break
+                    if value is None:
+                        for mk in metric_keys:
+                            if mk in res and not isinstance(res[mk], (dict, list)):
+                                value = res[mk]
+                                break
+                    if value is not None:
                         break
         try:
             v = float(value)

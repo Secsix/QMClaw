@@ -395,8 +395,25 @@ python tools/qwf_sweep.py --if yes --only t1 ramsey   # 只跑指定的
 而是 `lqms.measure.tuners.cz_nodes.DCZTuner` —— **类方法**形态
 （`swap11to20()` / `zpa_q_m()` / `czecho` / `xeb` …），而且要
 **2 比特 + 1 耦合器**（`DCZTuner(qubits)` 里 `qubits[2]` 是 coupler）。
-当前 DSL/后端链只会拼 `sq.xxx(...)` 模块级函数，**调不到它**；
 登记与缺口见 `config/experiment_configs.json` 的 `vendor_capabilities.two_qubit`。
+
+### CZ 门支持现状（2026-12-01 更新）
+
+上游 OpenQWF 已把 CZ 这条链补齐到「能在模拟后端跑通、真机待实测」的状态：
+
+| 层 | 状态 | 位置 |
+|---|---|---|
+| 词表 | `cz.dcz` 已登记（`function` / `qubits` / `requires_coupler` / `coupler_index=2` / `call` 块 / `metricsToExtract` 16 项） | `config/experiment_configs.json` |
+| 路由 | `measure` 支持 `qubits` + `coupler`；类方法调用按 `coupler_index` 把耦合器插到第 3 位（`DCZTuner([q0,q1,c0])`） | 上游 `adapters/lqcs.py::_build_class_call_code` |
+| 判据 | 7 个两比特判据登记并可求值：`bell_fidelity` / `cz_fidelity` / `cz_parity` / `cphase` / `cz_leakage` / `cz_gate_fidelity` / `cz_refsub` | `config/lab_criteria.json` + `qwf/metrics.py` |
+| 副作用 | `cz.dcz` = `default_on`（`params.update=false` 可关），写键 `DCZGate.zpa` / `DCZGate.phase` / `DCZGate.length` | `qwf/effects.py` |
+| 模拟 | 宿主 qiskit 通道可跑 `cz.dcz`，实测出 bell_fidelity 0.995 / cz_fidelity 0.9875 / cphase 3.1572 / cz_leakage 0.01 | `server/services/quantum_service/cz_metrics.py` |
+| 指标名对齐 | registry 名与后端原始名双向可解析（`cz_gate_fidelity_avg`→`cz_gate_fidelity`、`cz_error_refsub`→`cz_refsub`、`bell_parity`→`cz_parity`） | 上下游 `metrics.py` 的 `criteria_metric_name` / `metric_lookup_candidates` |
+| 真机 | **未实测**：`cz.dcz` 映射到 `DCZTuner.tune(indexs=[...])`，`tune()` 默认 `indexs=[]` 是空操作，必须显式给 `indexs`（dcz: `[1,2,3,5,(9),7,8]`）；耦合器目录 `device_profile.json` 的 `couplers` 仍是空字典 | 上游 `examples/06_cz_dcz.qwf`、`docs/CZ_TWO_QUBIT.md` |
+
+真机补测需要一台装了 `lqms` 的机器：跑 `DCZTuner` 实测 → 回填
+`device_profile.json` 的 `couplers` 目录（形如 `{"c0": {"qubits": [...], "fc": 5.6e9}}`）
+→ 按实测写键与运行时长订正 `qwf/effects.py` 的 evidence。
 
 ---
 
@@ -525,5 +542,56 @@ qwf_scripts/experiments/  ← 单项：隔离失败 / 单独复测
 
 上游 CI（`tools/dsl_ci.py`）在两次改动后与基线完全一致：
 `selftest 258/259`、`reliability 117/130`、`usability 10/10`、`rules 48/48`、`e1verify 20/20`。
+
+---
+
+## 13. 运行期后端路由：lqcs ↔ qiskit（2026-12-01）
+
+以前后端是「整个工作流一个后端」，由 `quantum_service` 决定；现在**运行期**能按
+节点选后端，同一条工作流里真机与模拟可以混着跑。
+
+### 优先级（高 → 低）
+
+| 优先级 | 来源 | 例子 |
+|---|---|---|
+| 1 | 语句级 `backend` | `measure { fn cz.dcz … backend qiskit }` |
+| 2 | IR 顶层 `backend.name` | `{ "backend": { "name": "qiskit" } }` |
+| 3 | 工作流 `context.backend` | 请求体 / 运行上下文 |
+| 4 | 缺省 | `lqcs` |
+
+上游：`qwf/compile.py` 把语句级 `backend` 写进节点 `config["backend"]`；
+`qwf/executor.py::_ir_backend()` 读 IR 顶层 `backend.name` 并写进
+`workflow.settings["backend"]`；`qwf/host.py::_backend_for()` 按上表判定，
+命中 `qiskit` 时走 `qwf/plugins.py` 的适配器注册表（`get_adapter("qiskit")`），
+而不是硬编码的 `adapters.lqcs`。
+
+宿主：`server/services/workflow_service/server.py::_effective_backend()` 用同一张表
+判定；`qiskit` 交给 `qiskit_channel.execute()`，未知后端直接失败并报出后端名，
+`lqcs` 路径**一字未改**（零回归）。
+
+### 写法
+
+```
+measure as cz1 {
+  fn      cz.dcz
+  qubits  ["q0", "q1"]
+  coupler "c0"
+  backend qiskit
+  params  { indexs [1,2,3,5,7,8]  update false }
+}
+```
+
+### 写闸门跟着后端走
+
+副作用不再只看「函数名」：上游 `qwf/executor.py` 对非 `lqcs` 后端改用
+`adapter.write_effects(fn, params)`，由适配器自己声明；`cz.dcz` 是
+`default_on`（`params.update=false` 可关），宿主 qiskit 侧则声明 `mode="never"`。
+
+### 上游 CI（2026-12-01）
+
+`selftest 348/349`、`reliability 117/130`、`usability 10/10`、`rules 48/48`、
+`e1verify 20/20`；3/5 套件通过、断言 543/557。
+`reliability` 的 13 条与 `selftest` 的 C7.1 都是改动前就存在的既定差异
+（取消响应 2.09–2.11s 超过 2s 阈值、第二个并发未被拒、poll 的 500/404）。
 
 
