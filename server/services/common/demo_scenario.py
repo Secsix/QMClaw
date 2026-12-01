@@ -83,13 +83,21 @@ STAGE_WANTED_EVIDENCE: Dict[int, Tuple[str, ...]] = {
 #: adjust_params / decision / image_analysis / image_classification / ask），
 #: 再用 ``if`` 分支与 ``repeat`` 有限循环把它们串起来。
 #:
-#: 两条硬约束（写模板前必须知道）：
+#: **哪条语句能接在哪之后（2026-12-01 演示事故后写死的规矩）**
 #:
+#: * ``read``（宿主 ``contrast`` 节点）只会从上游 metrics 里找 ``separation`` / ``SNR``
+#:   折成对比度（``services/common/metric_convert.py:132-152``）。只有 ``sq.iqraw``
+#:   这类"两团 IQ 云"实验才有这两个量；扫频给 ``f10``、幅度给 ``pi_amplitude``、
+#:   T1 给 ``T1``、Ramsey 给 ``T2``、XEB 给 ``gate_fidelity`` —— 把它们接到 ``read``
+#:   后面必然失败，而节点一失败后面全部 SKIPPED（演示就是死在第二个节点上的）。
+#:   ⇒ **除 iqraw 以外一律用 ``analyze``**，它把任意 metrics 按统一口径换算成证据键。
+#: * ``assert`` 只能比**数值**证据（``t1_us`` / ``t2_star_us`` / ``xeb_gate_fidelity`` /
+#:   ``contrast``）；``freq_locked`` / ``amp_calibrated`` 是布尔量，比较会 Halt。
 #: * ``ask`` 一定返回 ``needs_human``，执行器会**终止后面的所有节点** ⇒ 只能放最后；
 #: * 节点失败默认 ``halt``（后续 pending 全部 SKIPPED）⇒ 可能失败的节点要么放末尾，
 #:   要么显式 ``onError continue``（``classify`` 就属于这种：演示机 :3007 模型未加载）。
 QWF_TEMPLATES: Dict[int, str] = {
-    1: """# 演示第 1 阶段：扫频找 f10（粗扫 → 读出 → 分析 → 细扫 → 断言 → 播报）
+    1: """# 演示第 1 阶段：扫频找 f10（粗扫 → 分析 → 细扫 → 分析 → 播报）
 workflow demo01_spectroscopy {
   meta {
     name        "demo01_spectroscopy"
@@ -107,31 +115,32 @@ workflow demo01_spectroscopy {
   measure as s1a {
     fn      sq.spectroscopy
     qubit   $env.qubit
-    timeout 120
+    timeout 180
     params {
       span_mhz 400
       points   101
     }
     note    "粗扫：全频段找谐振峰"
   }
-  read s1a as r1a { kind IQraw  threshold 0.3 }
   analyze s1a as a1 { command "qter.fitData(do_plot=False)" }
   measure as s1b {
     fn      sq.spectroscopy
     qubit   $env.qubit
-    timeout 120
+    timeout 180
     params {
       span_mhz 40
       points   201
     }
     note    "细扫：在粗扫峰位附近加密"
   }
-  read s1b as r1b { kind IQraw  threshold 0.3 }
-  assert r1b.contrast >= 0.1 else continue as g1
-  say "扫频完成：粗扫 contrast=${r1a.contrast}｜细扫 contrast=${r1b.contrast}｜数据集 ${s1b.dataset}"
+  analyze s1b as a1b { command "qter.fitData(do_plot=False)" }
+  say "扫频完成：粗扫数据集 ${s1a.dataset}（freq_locked=${a1.freq_locked}）｜细扫数据集 ${s1b.dataset}（freq_locked=${a1b.freq_locked}）"
 }
 """,
-    2: """# 演示第 2 阶段：幅度扫描（粗扫 → repeat 有限循环加密 → 播报）
+    2: """# 演示第 2 阶段：幅度扫描（粗扫 → 分析 → repeat 有限循环加密 → 播报）
+#
+# 这里不用 stop_when：能停的条件必须是数值证据，而 amp_calibrated 是布尔量；
+# 有界循环（max 2）本身就是"多轮实验"的演示，条件停机留给第 3 段的 if 分支。
 workflow demo02_piamp {
   meta {
     name        "demo02_piamp"
@@ -155,8 +164,8 @@ workflow demo02_piamp {
     }
     note    "粗扫：找到 π 脉冲幅度大概位置"
   }
-  read s2a as r2a { kind IQraw  threshold 0.4 }
-  repeat max 2 stop_when r2a.contrast >= 0.85 export r2b {
+  analyze s2a as a2 { command "qter.fitData(do_plot=False)" }
+  repeat max 2 {
     measure as s2b {
       fn      sq.piamp
       qubit   $env.qubit
@@ -166,13 +175,23 @@ workflow demo02_piamp {
       }
       note    "加密：在粗扫最优点附近细化"
     }
-    read s2b as r2b { kind IQraw  threshold 0.4 }
-    say "加密一轮：contrast=${r2b.contrast}（数据集 ${s2b.dataset}）"
+    analyze s2b as a2b { command "qter.fitData(do_plot=False)" }
+    say "加密一轮：数据集 ${s2b.dataset}｜amp_calibrated=${a2b.amp_calibrated}"
   }
-  say "piamp 完成：初始 contrast=${r2a.contrast}｜最优幅度见运行记录"
+  say "piamp 完成：粗扫 amp_calibrated=${a2.amp_calibrated}｜数据集 ${s2a.dataset}"
 }
 """,
     3: """# 演示第 3 阶段：iqraw 态区分度（读出 → LLM 决策 → if/else 分支 → 再测）
+#
+# 这一段是唯一"read 紧跟实验"的地方，而且必须紧跟 sq.iqraw：
+# 只有 IQraw 的 metrics 里才有 separation / SNR，能折成 contrast。
+#
+# 分支条件用 **contrast（数值证据）**，不用 decide 的 choice：
+# 决策节点走的是外部大模型（演示机用 MiniMax），2026-12-01 实测碰到过一次
+# ``HTTP 529 overloaded_error`` —— 节点一失败后面全 SKIPPED；即使
+# ``onError continue`` 放它过去，``if d3.choice`` 也会因为引用不存在而抛
+# ``UndefinedRef`` 把整段判失败。所以 decide 只当"LLM 建议"记录在案
+# （节点结果里有 advice/choice），流程按证据自己走。
 workflow demo03_iqraw {
   meta {
     name        "demo03_iqraw"
@@ -198,27 +217,28 @@ workflow demo03_iqraw {
   }
   read c3a as r3 { kind IQraw  threshold 0.4 }
   decide "当前对比度 ${r3.contrast}，是复测 iqraw 还是直接进 T1" as d3 {
-    mode    "intent"
-    choices ["re_measure", "go_t1"]
-    from    ["$r3"]
+    mode     "intent"
+    choices  ["re_measure", "go_t1"]
+    from     ["$r3"]
+    onError  continue
   }
-  if d3.choice == "re_measure" {
+  if r3.contrast >= 0.4 {
     measure as c3b {
       fn      sq.iqraw
       qubit   $env.qubit
       timeout 120
-      note    "决策=re_measure：复测一次"
+      note    "对比度达标：再测一次确认稳定"
     }
     read c3b as r3b { kind IQraw  threshold 0.4 }
-    say "分支=re_measure：复测 contrast=${r3b.contrast}｜数据集 ${c3b.dataset}"
+    say "分支=复测：contrast=${r3b.contrast}｜数据集 ${c3b.dataset}"
   }
   else {
-    say "分支=go_t1：对比度够用，直接进 T1"
+    say "分支=保持：contrast=${r3.contrast} 偏低，不复测"
   }
-  say "决策=${d3.choice}｜初始 contrast=${r3.contrast}｜数据集 ${c3a.dataset}"
+  say "iqraw 完成：数据集 ${c3a.dataset}｜contrast=${r3.contrast}｜snr=${r3.snr}"
 }
 """,
-    4: """# 演示第 4 阶段：T1（实验 → 读出 → 分析 → 建议参数 → 播报）
+    4: """# 演示第 4 阶段：T1（实验 → 分析 → 质量门 → 复测 → 分析 → 建议参数 → 播报）
 workflow demo04_t1 {
   meta {
     name        "demo04_t1"
@@ -242,8 +262,8 @@ workflow demo04_t1 {
     }
     note    "T1 是固定 zpa 的 1D 时间扫描"
   }
-  read s4 as r4 { kind IQraw  threshold 0.3 }
   analyze s4 as a4 { command "qter.fitData(do_plot=False)" }
+  assert a4.t1_us >= 1 else continue as g4
   measure as s4b {
     fn      sq.t1
     qubit   $env.qubit
@@ -253,15 +273,14 @@ workflow demo04_t1 {
     }
     note    "复测：加密时间轴再扫一遍，看 T1 是否稳"
   }
-  read s4b as r4b { kind IQraw  threshold 0.3 }
-  say "T1 复测：数据集 ${s4b.dataset}｜contrast=${r4b.contrast}"
+  analyze s4b as a4b { command "qter.fitData(do_plot=False)" }
   apply {
     t1_note "demo：只记录建议值，不下发硬件"
   } as p4
-  say "T1 完成：数据集 ${s4.dataset}｜contrast=${r4.contrast}｜建议参数已记录（未写硬件）"
+  say "T1 完成：数据集 ${s4.dataset}｜T1_us=${a4.t1_us}｜复测 T1_us=${a4b.t1_us}｜建议参数已记录（未写硬件）"
 }
 """,
-    5: """# 演示第 5 阶段：Ramsey 测 T2*（实验 → 读出 → 分析 → 通知）
+    5: """# 演示第 5 阶段：Ramsey 测 T2*（实验 → 分析 → 质量门 → 复测 → 分析 → 通知）
 workflow demo05_ramsey {
   meta {
     name        "demo05_ramsey"
@@ -285,8 +304,8 @@ workflow demo05_ramsey {
     }
     note    "Ramsey 自由演化，拟合 T2*"
   }
-  read s5 as r5 { kind IQraw  threshold 0.3 }
   analyze s5 as a5 { command "qter.fitData(do_plot=False)" }
+  assert a5.t2_star_us >= 0.5 else continue as g5
   measure as s5b {
     fn      sq.ramsey_df
     qubit   $env.qubit
@@ -296,9 +315,8 @@ workflow demo05_ramsey {
     }
     note    "复测：换更密的时间轴，看 T2* 是否稳"
   }
-  read s5b as r5b { kind IQraw  threshold 0.3 }
-  say "Ramsey 复测：数据集 ${s5b.dataset}｜contrast=${r5b.contrast}"
-  say "Ramsey 完成：数据集 ${s5.dataset}｜contrast=${r5.contrast}｜T2* 证据已出" channel notify
+  analyze s5b as a5b { command "qter.fitData(do_plot=False)" }
+  say "Ramsey 完成：数据集 ${s5.dataset}｜T2_us=${a5.t2_star_us}｜复测 T2_us=${a5b.t2_star_us}" channel notify
 }
 """,
     6: """# 演示第 6 阶段：XEB + 图像分析 + 图像分类 + 人工确认（节点类型收尾）
@@ -322,26 +340,27 @@ workflow demo06_xeb {
   measure as s6 {
     fn      sq.xeb
     qubit   $env.qubit
-    timeout 240
+    timeout 300
     params {
       depth 8
     }
     note    "随机化基准，得到门保真度"
   }
-  read s6 as r6 { kind IQraw  threshold 0.3 }
+  analyze s6 as a6 { command "qter.fitData(do_plot=False)" }
+  assert a6.xeb_gate_fidelity >= 0.9 else continue as g6
   measure as s6b {
     fn      sq.xeb
     qubit   $env.qubit
-    timeout 240
+    timeout 300
     params {
       depth 12
     }
     note    "复测：更深一层随机线路，看保真度是否随深度掉得太快"
   }
-  read s6b as r6b { kind IQraw  threshold 0.3 }
+  analyze s6b as a6b { command "qter.fitData(do_plot=False)" }
   vlm $s6.artifacts.plot as v6 { family "xeb" }
   classify $s6.artifacts.plot as k6 { threshold 0.75  onError continue }
-  say "XEB 完成：数据集 ${s6.dataset}｜复测 ${s6b.dataset}｜contrast=${r6.contrast}｜图像分析已记录" channel notify
+  say "XEB 完成：数据集 ${s6.dataset}｜F=${a6.xeb_gate_fidelity}｜复测 F=${a6b.xeb_gate_fidelity}｜图像分析已记录" channel notify
   ask "演示结束：是否把这颗比特的标定结果写入台账？" as q6 {
     options ["写入台账", "只留演练记录"]
   }

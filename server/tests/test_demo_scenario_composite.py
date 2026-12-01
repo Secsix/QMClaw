@@ -126,5 +126,81 @@ class CzScenarioTest(unittest.TestCase):
         self.assertTrue(all(item.get("qwf") for item in plan))
 
 
+def _pairs(stmts: List[Dict[str, Any]]) -> List[Any]:
+    """展开语句树，返回 ``(语句, 同作用域里的前一句)`` 对。"""
+    out: List[Any] = []
+    prev: Any = None
+    for stmt in stmts or []:
+        out.append((stmt, prev))
+        prev = stmt
+        for key in ("then", "else", "body"):
+            if isinstance(stmt.get(key), list):
+                out.extend(_pairs(stmt[key]))
+    return out
+
+
+def _scenario_statements(stage: int) -> List[Any]:
+    from qwf.textdsl.parser import parse as parse_dsl
+
+    program = parse_dsl(ds.stage_qwf(stage, "q0"))
+    pipeline = program["pipeline"] if isinstance(program, dict) else program.pipeline
+    return _pairs(pipeline)
+
+
+#: ``assert`` 能比的证据键 —— 必须是数值。``freq_locked`` / ``amp_calibrated``
+#: 是布尔量，拿它们做比较，执行器会 ``raise Halt("… 不是数值 …")``。
+NUMERIC_EVIDENCE_KEYS = ("t1_us", "t2_star_us", "xeb_gate_fidelity", "contrast")
+
+
+class TemplateLegalityTest(unittest.TestCase):
+    """剧本里每条语句都必须是"能真跑通"的写法（2026-12-01 演示事故的回归线）。"""
+
+    def test_read_only_follows_iqraw(self) -> None:
+        # read（contrast 节点）只会从上游 metrics 里折 separation/SNR ⇒ 交流实验
+        # （f10 / pi_amplitude / T1 / T2 / gate_fidelity）接在它前面必然失败，
+        # 而节点一失败后面全部 SKIPPED —— 这正是"流程跑到第二个节点就死"的成因。
+        for stage in sorted(ds.QWF_TEMPLATES):
+            for stmt, prev in _scenario_statements(stage):
+                if stmt.get("op") != "read":
+                    continue
+                self.assertIsNotNone(prev, f"阶段 {stage} 的 read 前面没有实验")
+                self.assertEqual(
+                    prev.get("fn"),
+                    "sq.iqraw",
+                    f"阶段 {stage} 的 read 接在 {prev.get('fn')} 之后：那个实验没有 "
+                    f"separation/SNR，contrast 节点会直接失败",
+                )
+
+    def test_assert_compares_numeric_evidence_only(self) -> None:
+        for stage in sorted(ds.QWF_TEMPLATES):
+            for stmt, _prev in _scenario_statements(stage):
+                if stmt.get("op") != "assert":
+                    continue
+                metric = str(stmt.get("metric") or "")
+                self.assertTrue(
+                    any(metric.endswith(key) for key in NUMERIC_EVIDENCE_KEYS),
+                    f"阶段 {stage} 的 assert 比的是 {metric}：非数值证据会让执行器 Halt",
+                )
+
+    def test_assert_does_not_halt_the_stage(self) -> None:
+        for stage in sorted(ds.QWF_TEMPLATES):
+            for stmt, _prev in _scenario_statements(stage):
+                if stmt.get("op") == "assert":
+                    self.assertEqual(
+                        stmt.get("onFail"),
+                        "continue",
+                        f"阶段 {stage} 的 assert 会 halt：一条不达标就把整段判失败",
+                    )
+
+    def test_repeat_has_no_contrast_stop_when(self) -> None:
+        # stop_when 只能引数值证据，而阶段 2 的产量证据是布尔量 amp_calibrated
+        for stage in sorted(ds.QWF_TEMPLATES):
+            for stmt, _prev in _scenario_statements(stage):
+                if stmt.get("op") == "repeat":
+                    self.assertNotIn(
+                        "stopWhen", stmt, f"阶段 {stage} 的 repeat 带 stop_when，容易被布尔证据卡死"
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

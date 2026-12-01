@@ -185,15 +185,38 @@ def collect_plot_paths(run: Dict[str, Any]) -> List[str]:
     return paths
 
 
+#: 这些状态说明节点**没有真的执行过**（被跳过 / 还没轮到 / 没有状态）。
+_UNEXECUTED_NODE_STATES = {"skipped", "pending", "queued", "waiting", ""}
+
+
 def node_digest(run: Dict[str, Any]) -> str:
-    """把节点执行情况压成一行（``experiment×2/contrast×2/...``），给人看覆盖率。"""
+    """把节点执行情况压成一行（``experiment×2/contrast×2/...``），给人看覆盖率。
+
+    **只数真的跑过的节点**：早期版本把所有节点（含 ``skipped``）都计入，于是
+    "第二节点就 failed、后面全 skip"的 workflow 也会显示成
+    ``experiment×2／contrast×2／analyze×1…``，把故障藏了起来。
+    现在被跳过的节点单独记一笔（``跳过 N``），失败的也单独标出来。
+    """
     counts: Dict[str, int] = {}
+    skipped = 0
+    failed = 0
     for node in run.get("nodes") or []:
         ntype = str(node.get("type") or node.get("nodeType") or "").strip()
         if not ntype:
             continue
+        state = str(node.get("status") or "").strip().lower()
+        if state in _UNEXECUTED_NODE_STATES:
+            skipped += 1
+            continue
         counts[ntype] = counts.get(ntype, 0) + 1
-    return "／".join(f"{k}×{v}" for k, v in counts.items())
+        if state in ("failed", "error", "timeout", "cancelled", "aborted"):
+            failed += 1
+    parts = [f"{k}×{v}" for k, v in counts.items()]
+    if skipped:
+        parts.append(f"跳过{skipped}")
+    if failed:
+        parts.append(f"失败{failed}")
+    return "／".join(parts)
 
 
 # ── 证据换算 ───────────────────────────────────────────────────────────────
@@ -296,6 +319,7 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
     run_status: Optional[str] = None
     plot_paths: List[str] = []
     node_digest_text = ""
+    run_error: Optional[str] = None
     fell_back = False
 
     if mode == "run":
@@ -312,6 +336,7 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
             )
             run = wait_workflow(workflow_id, base=base, timeout=wait_s)
             run_status = str(run.get("status") or "")
+            run_error = str(run.get("error") or "").strip() or None
             metrics = collect_metrics(run)
             plot_paths = collect_plot_paths(run)
             digest = node_digest(run)
@@ -321,6 +346,10 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
             notes.append(
                 f"运行状态 {run_status or '未知'}｜数值指标 {len(metrics)} 个｜图像 {len(plot_paths)} 张"
             )
+            if run_error:
+                # 只说"运行未走完"没法查原因（用户 2026-12-01 反馈），把基线的
+                # error 原文带进 notes，报告与前端都能直接看到。
+                notes.append(f"运行报错：{run_error}")
             if run_status == "needs_human":
                 notes.append("末尾 ask 节点停在 needs_human：演示到此等人拍板（不是失败）")
             elif run_status not in ("completed", "needs_human"):
@@ -334,7 +363,9 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         # 兜底：workflow 一个指标都没给（服务没重启到带 qiskit 通道的版本等），
         # 就用本进程单条模拟实验把图和指标补上，并在 notes 里标注来源。
         fell_back = True
-        fb_metrics, fb_plot, fb_notes = _single_sim_fallback(service, stage, qubit)
+        fb_metrics, fb_plot, fb_notes = _single_sim_fallback(
+            service, stage, qubit, reason=run_error
+        )
         notes.extend(fb_notes)
         metrics = fb_metrics
         if fb_plot:
@@ -373,6 +404,7 @@ def _run_qubit_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) -
         "node_digest": node_digest_text or None,
         "workflow_id": workflow_id,
         "run_status": run_status,
+        "run_error": run_error,
     }
 
 
@@ -380,8 +412,13 @@ def _single_sim_fallback(
     service: Any,
     stage: Dict[str, Any],
     qubit: str,
+    reason: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Optional[str], List[str]]:
-    """兜底：在本进程用 qiskit 跑一条同族实验，返回 ``(metrics, plot_path, notes)``。"""
+    """兜底：在本进程用 qiskit 跑一条同族实验，返回 ``(metrics, plot_path, notes)``。
+
+    ``reason`` 是 QWF 那一路的失败原文，兜底说明里要带上 —— 否则报告里只看到
+    一句“兜底”，看不出为什么兜底。
+    """
     from .experiments import ExperimentRequest, run_experiment
 
     notes: List[str] = []
@@ -401,7 +438,8 @@ def _single_sim_fallback(
         if not result.ok:
             return {}, None, [f"兜底模拟实验 {kind} 未成功：{result.error or result.status}"]
         notes.append(
-            f"兜底：workflow 没给指标，改用本进程单条模拟实验 {kind}（不是复合剧本，图仅一张）"
+            f"兜底：本次 QWF 未产生任何指标（原因见上{'：' + reason if reason else ''}），"
+            f"改用本进程单条模拟实验 {kind} 取图取指标（图仅一张）"
         )
         return dict(result.metrics or {}), result.plot_path, notes
     except Exception as exc:  # noqa: BLE001 —— 兜底失败不该让整条演示挂掉
@@ -426,6 +464,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
     plot_paths: List[str] = []
     workflow_id: Optional[str] = None
     run_status: Optional[str] = None
+    run_error: Optional[str] = None
     run_id: Optional[str] = None
     node_digest_text = ""
     source = "sim"
@@ -442,6 +481,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
             )
             run = wait_workflow(workflow_id, base=base, timeout=wait_s)
             run_status = str(run.get("status") or "")
+            run_error = str(run.get("error") or "").strip() or None
             metrics = collect_metrics(run)
             plot_paths = collect_plot_paths(run)
             digest = node_digest(run)
@@ -452,6 +492,8 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
                 f"CZ 阶段 QWF（workflowId={workflow_id}，probe={probe}）运行状态 {run_status or '未知'}"
                 f"｜指标 {len(metrics)} 个｜图像 {len(plot_paths)} 张"
             )
+            if run_error:
+                notes.append(f"运行报错：{run_error}")
             run_id = workflow_id
         except Exception as exc:  # noqa: BLE001
             notes.append(f"CZ 阶段 QWF 未跑通：{exc}")
@@ -478,7 +520,11 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
             plot_paths = plot_paths or [result.plot_path]
         run_id = result.run_id
         run_status = result.status
-        notes.append("兜底：改用本进程单条 cz.dcz 模拟实验（QWF 没给指标）")
+        notes.append(
+            "兜底：改用本进程单条 cz.dcz 模拟实验（本次 QWF 没给指标"
+            + ("，原因：%s" % run_error if run_error else "")
+            + "）"
+        )
 
     derived, derived_notes = _to_evidence(metrics)
     notes.extend(derived_notes)
@@ -518,6 +564,7 @@ def _run_pair_stage(service: Any, stage: Dict[str, Any], job: Dict[str, Any]) ->
         "node_digest": node_digest_text or None,
         "workflow_id": workflow_id,
         "run_status": run_status or "qiskit_completed",
+        "run_error": run_error,
     }
 
 
