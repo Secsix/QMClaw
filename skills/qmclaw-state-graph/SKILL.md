@@ -56,7 +56,8 @@ curl -s -X POST http://localhost:3002/api/quantum/qubit/state \
 - **legacy**：`server/services/common/qubit_state.py` 里的 `derive_state()` 硬编码判据。
   这是**红线文件**（上游镜像在 `vendor/OpenQWF/qwf/qubit_state.py`），只在 `qubit` scope 用。
 - **config**：图上的每个状态带一个声明式 `when`，由 `server/services/common/state_expr.py` 求值。
-  `pair` / `pulse` / `tunable` 都用这套。
+  `pair` / `pulse` / `tunable` 都用这套（`pair` 的六态 `when` 在 `state_machine.json` 的
+  `pair_states` 里，与 legacy 判定逐条一致，由 `server/tests/test_pair_state_expr_parity.py` 守着）。
 
 `when` 的写法（`server/config/state_machine.json` 里每个 state 的 `when` 字段）：
 

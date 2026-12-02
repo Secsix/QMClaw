@@ -171,6 +171,43 @@ def evaluate_cphase(value_rad: float, criteria: Optional[Dict[str, Any]] = None)
     return out
 
 
+def frame_tolerance_rad(criteria: Optional[Dict[str, Any]] = None) -> float:
+    """动力学相位残差的容差口径（rad）。
+
+    frame 与 cphase **共用同一容差**（pair scope 的口径约定）。
+    读取顺序：``metrics.cphase.thresholds.tolerance_rad``（现行写法）→
+    ``metrics.cphase.tolerance_rad``（旧写法）→ 0.05 兜底。
+    """
+    criteria = criteria or load_criteria()
+    cphase = ((criteria.get("metrics") or {}).get("cphase") or {})
+    raw = (cphase.get("thresholds") or {}).get("tolerance_rad")
+    if raw is None:
+        raw = cphase.get("tolerance_rad")
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.05
+
+
+def evaluate_frame_residual(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """补偿后的动力学相位残差是否达标（pair scope）。
+
+    残差是「相对 0 的偏移」，不是「离 π 多远」：``|残差| <= tolerance_rad`` 才算已补偿。
+    返回字段与 legacy 判定逐字一致（``ok`` / ``verdict`` / ``residual_rad`` / ``tolerance_rad``），
+    保证声明式引擎与 legacy 的 metrics 输出可逐条比对。
+    """
+    criteria = criteria or load_criteria()
+    v = float(value)
+    tol = frame_tolerance_rad(criteria)
+    ok = abs(v) <= tol
+    return {
+        "ok": ok,
+        "verdict": "corrected" if ok else "uncorrected",
+        "residual_rad": abs(v),
+        "tolerance_rad": tol,
+    }
+
+
 def evaluate_cz_leakage(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """漏到 |2> 能级的占比是否在上界内（上界越小越好）。"""
     criteria = criteria or load_criteria()
@@ -393,6 +430,9 @@ def evaluate(metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None)
         return evaluate_xeb(value, None, criteria)
     if name == "cphase":
         return evaluate_cphase(value, criteria)
+    if name in ("frame_residual", "frame_residual_rad"):
+        # frame 残差没有独立的判据条目：容差借 cphase 的（见 frame_tolerance_rad）
+        return evaluate_frame_residual(value, criteria)
     if name == "cz_leakage":
         return evaluate_cz_leakage(value, criteria)
     if name == "cz_gate_fidelity":

@@ -411,7 +411,15 @@ def state_table_extended(
     if name == SCOPE_PAIR:
         from services.common.pair_state import state_table_pair
 
-        table = dict(state_table_pair())
+        legacy_table = dict(state_table_pair())
+        if str(specs[name].get("engine") or "legacy") == "config":
+            # 声明式引擎：状态/描述/下一步/证据契约全部来自结构表；
+            # prerequisite_state 与 execution 两项契约仍由 pair_state 提供（前端依赖）。
+            table = dict(_config_state_table(SCOPE_PAIR, view))
+            table["prerequisite_state"] = legacy_table.get("prerequisite_state")
+            table["execution"] = legacy_table.get("execution")
+        else:
+            table = legacy_table
     elif name == SCOPE_QUBIT and str(specs[name].get("engine") or "legacy") == "legacy":
         from services.common.qubit_state import state_table
 

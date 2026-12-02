@@ -18,10 +18,40 @@
       "states_key": "pair_states",
       "edges_key": "pair_edges",
       "enabled_by": ["coupler"],
-      "engine": "legacy",
+      "engine": "config",
       "label": "双比特 CZ",
       "prerequisite": {"scope": "qubit", "state": "amp_calibrated"},
-      "description": "两个比特 + 一条耦合边；没有 coupler 能力的芯片不会出现这个 scope"
+      "description": "两个比特 + 一条耦合边；没有 coupler 能力的芯片不会出现这个 scope",
+      "evidence_sources": {
+        "zpa_point": {
+          "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q", "cz.dcz"],
+          "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧 cz.dcz(probe=zpa) 可直接给出（扫耦合器相位旋钮实测条件相位曲线后拟合工作点）"
+        },
+        "cphase": {
+          "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase", "cz.dcz"],
+          "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）；模拟侧 cz.dcz(probe=phase) 直接给出 cphase"
+        },
+        "frame_residual_rad": {
+          "produced_by": ["cz.sq_phase_xeb", "cz.run_xeb", "cz.dcz"],
+          "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径；模拟侧 cz.dcz(probe=frame) 给出 frame_residual_rad"
+        },
+        "cz_leakage": {
+          "produced_by": ["cz.interaction", "cz.swap11to20", "cz.dcz"],
+          "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage；模拟侧 cz.dcz(probe=leakage) 给出 cz_leakage"
+        },
+        "cz_gate_fidelity": {
+          "produced_by": ["cz.run_xeb", "cz.sq_phase_xeb", "cz.dcz"],
+          "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分；模拟侧 cz.dcz(probe=fidelity) 给出同轮 reference 扣减后的 F_avg"
+        }
+      },
+      "missing_by_state": {
+        "pair_ready": ["zpa_point"],
+        "cz_point_found": ["cphase"],
+        "phase_locked": ["frame_residual_rad"],
+        "frame_corrected": ["cz_leakage"],
+        "leakage_bounded": ["cz_gate_fidelity"],
+        "gate_verified": []
+      }
     },
     "pulse": {
       "states_key": "pulse_states",
@@ -447,6 +477,10 @@
       "description": "两比特前置齐备（两个比特都 ≥ amp_calibrated）",
       "ttl_s": null,
       "requires": [],
+      "when": {
+        "all_of": []
+      },
+      "next_action": "先跑 CZ 工作点粗定（DCZTuner.initialize_gate / find_zpa_*）；前置比特不足时先把单比特补到 amp_calibrated",
       "note": "pair scope 的入口态；前置未齐备时状态不会超过它（判据见 services/common/pair_state.py:pair_prerequisites）"
     },
     "cz_point_found": {
@@ -454,6 +488,10 @@
       "description": "CZ 工作点已粗定（ZPA 工作点已找到）",
       "ttl_s": 86400,
       "requires": ["zpa_point"],
+      "when": {
+        "flag": "zpa_point"
+      },
+      "next_action": "扫条件相位（sweep_sq_phase）标定到 π",
       "note": "工作点随耦合器/磁通漂移，先保守取 1 天；TTL 待真机校准（TODO: calibrate）"
     },
     "phase_locked": {
@@ -461,6 +499,13 @@
       "description": "条件相位 = π（cphase 落在 target±tolerance_rad 内）",
       "ttl_s": 604800,
       "requires": ["cphase"],
+      "when": {
+        "all_of": [
+          {"flag": "zpa_point"},
+          {"evidence": "cphase", "ok": true}
+        ]
+      },
+      "next_action": "幅度×时长交替迭代收敛相位（自环，带次数上限）",
       "note": "相位最易被重新标定的幅度/时长带偏；TTL 待真机校准"
     },
     "frame_corrected": {
@@ -468,6 +513,14 @@
       "description": "动力学相位已补偿（补偿后残差达标）",
       "ttl_s": 604800,
       "requires": ["frame_residual_rad"],
+      "when": {
+        "all_of": [
+          {"flag": "zpa_point"},
+          {"evidence": "cphase", "ok": true},
+          {"evidence": "frame_residual_rad", "ok": true}
+        ]
+      },
+      "next_action": "校核泄漏（|2⟩ 能级占比）是否在上界内",
       "note": "残差与 cphase 共用同一容差口径；TTL 待真机校准"
     },
     "leakage_bounded": {
@@ -475,6 +528,15 @@
       "description": "泄漏受控（cz_leakage ≤ 上界）",
       "ttl_s": 604800,
       "requires": ["cz_leakage"],
+      "when": {
+        "all_of": [
+          {"flag": "zpa_point"},
+          {"evidence": "cphase", "ok": true},
+          {"evidence": "frame_residual_rad", "ok": true},
+          {"evidence": "cz_leakage", "ok": true}
+        ]
+      },
+      "next_action": "跑 CZXEB/IRB 验证门保真度",
       "note": "泄漏超阈是回退边 leakage->cz_point 的触发源；TTL 待真机校准"
     },
     "gate_verified": {
@@ -482,6 +544,16 @@
       "description": "CZ 门保真度已验证（cz_gate_fidelity ≥ 下界）",
       "ttl_s": 2592000,
       "requires": ["cz_gate_fidelity"],
+      "when": {
+        "all_of": [
+          {"flag": "zpa_point"},
+          {"evidence": "cphase", "ok": true},
+          {"evidence": "frame_residual_rad", "ok": true},
+          {"evidence": "cz_leakage", "ok": true},
+          {"evidence": "cz_gate_fidelity", "ok": true}
+        ]
+      },
+      "next_action": "CZ 表征完成；掉档时按回退边退回相位标定",
       "note": "与单比特 xeb.gate_fidelity 是两个口径，别混；TTL 待真机校准"
     }
   },

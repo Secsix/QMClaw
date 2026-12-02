@@ -71,8 +71,8 @@ DRAG 系数偏差、脉冲形状、单比特门保真度。前置：单比特到
 
 `scopes.<scope>.engine`：
 
-- `legacy` —— 判据实现硬编码在 `server/services/common/qubit_state.py`（六态、pair 六态用它）。**红线文件，不改。**
-- `config` —— 判据写在 `state_machine.json` 里每个状态的 `when`，由 `state_expr.py` 求值（`pulse` / `tunable` 用它）。
+- `legacy` —— 判据实现硬编码在 `server/services/common/qubit_state.py`（单比特六态用它）。**红线文件，不改。**
+- `config` —— 判据写在 `state_machine.json` 里每个状态的 `when`，由 `state_expr.py` 求值（`pair` 六态 / `pulse` / `tunable` 用它）。
 
 `when` 是一个小表达式，支持：
 

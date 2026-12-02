@@ -28,10 +28,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from services.common.metrics import evaluate, load_criteria
+from services.common.metrics import evaluate, evaluate_frame_residual, load_criteria
 from services.common.state_machine import (
     SCOPE_PAIR,
     evidence_provenance,
+    load_state_machine,
     machine_for_scope,
     state_version,
     ttl_for,
@@ -299,32 +300,33 @@ def _number(value: Any) -> Optional[float]:
     return None
 
 
-def derive_pair_state(
-    evidence: Optional[Dict[str, Any]] = None,
-    criteria: Optional[Dict[str, Any]] = None,
-    prerequisites: Optional[Dict[str, Any]] = None,
+def _prereq_ready(prerequisites: Optional[Dict[str, Any]]) -> bool:
+    """前置是否齐备（没给前置信息时按"齐备"处理，与 legacy 一致）。"""
+    if isinstance(prerequisites, dict):
+        return bool(prerequisites.get("satisfied"))
+    return True
+
+
+def _prereq_reasons(prerequisites: Optional[Dict[str, Any]]) -> List[str]:
+    """前置说明（reasons 的第一条）。"""
+    if not isinstance(prerequisites, dict):
+        return []
+    if _prereq_ready(prerequisites):
+        return ["前置齐备：%s" % prerequisites.get("reason")]
+    return ["前置未齐备：%s" % prerequisites.get("reason")]
+
+
+def _pair_evidence_eval(
+    evidence: Dict[str, Any],
+    criteria: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """由证据推导 pair 当前状态（设计稿 §8.2 的六态链）。
+    """把 pair 证据求值成「判据结论 + 提示文案 + metrics」。
 
-    ``evidence`` 可用键：``zpa_point``(bool) / ``cphase``(rad) /
-    ``frame_residual_rad``(rad) / ``cz_leakage``(ratio) / ``cz_gate_fidelity``(ratio)。
-
-    前置未齐备（``prerequisites.satisfied == False``）时状态**封顶在 pair_ready**：
-    单比特都没到 amp_calibrated，CZ 的任何结论都不可信（设计稿的 pair--degrade 边）。
+    **legacy 与声明式引擎共用这一份**：判据口径（走 lab_criteria.json）、
+    reasons 文案、metrics 的键与形状只有一处实现，两条路径不会漂移。
     """
-    evidence = dict(evidence or {})
-    criteria = criteria or load_criteria()
-
     reasons: List[str] = []
     metrics: Dict[str, Any] = {}
-
-    ready = True
-    if isinstance(prerequisites, dict):
-        ready = bool(prerequisites.get("satisfied"))
-        if ready:
-            reasons.append("前置齐备：%s" % prerequisites.get("reason"))
-        else:
-            reasons.append("前置未齐备：%s" % prerequisites.get("reason"))
 
     zpa_ok = _flag(evidence, "zpa_point")
     if zpa_ok:
@@ -351,20 +353,11 @@ def derive_pair_state(
     frame_value = _number(evidence.get("frame_residual_rad"))
     frame_eval = None
     if frame_value is not None:
-        tolerance = float(
-            ((criteria.get("metrics") or {}).get("cphase") or {}).get("tolerance_rad") or 0.05
-        )
-        frame_ok_value = abs(frame_value) <= tolerance
-        frame_eval = {
-            "ok": frame_ok_value,
-            "verdict": "corrected" if frame_ok_value else "uncorrected",
-            "residual_rad": abs(frame_value),
-            "tolerance_rad": tolerance,
-        }
+        frame_eval = evaluate_frame_residual(frame_value, criteria)
         metrics["frame_residual_rad"] = frame_eval
         reasons.append(
             "frame_residual_rad=%.4f rad（容差 %.4f，%s）"
-            % (abs(frame_value), tolerance, frame_eval["verdict"])
+            % (frame_eval["residual_rad"], frame_eval["tolerance_rad"], frame_eval["verdict"])
         )
     leak_eval = _eval("cz_leakage", "cz_leakage")
     if leak_eval is not None:
@@ -373,10 +366,50 @@ def derive_pair_state(
     if fid_eval is not None:
         reasons.append("cz_gate_fidelity=%.4f（%s）" % (float(_number(evidence.get("cz_gate_fidelity")) or 0.0), fid_eval["verdict"]))
 
-    phase_ok = bool(zpa_ok and cphase_eval and cphase_eval["ok"])
-    frame_ok = bool(phase_ok and frame_eval and frame_eval["ok"])
-    leak_ok = bool(frame_ok and leak_eval and leak_eval["ok"])
-    verified_ok = bool(leak_ok and fid_eval and fid_eval["ok"])
+    return {
+        "reasons": reasons,
+        "metrics": metrics,
+        "zpa_ok": zpa_ok,
+        "cphase": cphase_eval,
+        "frame": frame_eval,
+        "leakage": leak_eval,
+        "fidelity": fid_eval,
+    }
+
+
+def derive_pair_state(
+    evidence: Optional[Dict[str, Any]] = None,
+    criteria: Optional[Dict[str, Any]] = None,
+    prerequisites: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """由证据推导 pair 当前状态（设计稿 §8.2 的六态链，**legacy 引擎**）。
+
+    ``evidence`` 可用键：``zpa_point``(bool) / ``cphase``(rad) /
+    ``frame_residual_rad``(rad) / ``cz_leakage``(ratio) / ``cz_gate_fidelity``(ratio)。
+
+    前置未齐备（``prerequisites.satisfied == False``）时状态**封顶在 pair_ready**：
+    单比特都没到 amp_calibrated，CZ 的任何结论都不可信（设计稿的 pair--degrade 边）。
+
+    声明式版本见 :func:`derive_pair_state_declarative`（两者结果必须逐条一致）。
+    """
+    evidence = dict(evidence or {})
+    criteria = criteria or load_criteria()
+
+    ev = _pair_evidence_eval(evidence, criteria)
+    reasons: List[str] = _prereq_reasons(prerequisites)
+    reasons.extend(ev["reasons"])
+    ready = _prereq_ready(prerequisites)
+
+    zpa_ok = bool(ev["zpa_ok"])
+    cphase_ok = bool(ev["cphase"] and ev["cphase"]["ok"])
+    frame_ok = bool(ev["frame"] and ev["frame"]["ok"])
+    leak_ok = bool(ev["leakage"] and ev["leakage"]["ok"])
+    fid_ok = bool(ev["fidelity"] and ev["fidelity"]["ok"])
+
+    phase_ok = bool(zpa_ok and cphase_ok)
+    frame_ok = bool(phase_ok and frame_ok)
+    leak_ok = bool(frame_ok and leak_ok)
+    verified_ok = bool(leak_ok and fid_ok)
 
     if verified_ok:
         state = "gate_verified"
@@ -413,7 +446,91 @@ def derive_pair_state(
             {"key": key, **dict(PAIR_EVIDENCE_SOURCES.get(key, {}))} for key in missing
         ],
         "next_action": PAIR_NEXT_ACTION[state],
-        "metrics": metrics,
+        "metrics": ev["metrics"],
+        "criteria_version": criteria.get("version"),
+        "prerequisites": prerequisites,
+        "ready": ready,
+    }
+
+
+def derive_pair_state_declarative(
+    evidence: Optional[Dict[str, Any]] = None,
+    criteria: Optional[Dict[str, Any]] = None,
+    prerequisites: Optional[Dict[str, Any]] = None,
+    machine: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """由证据推导 pair 当前状态（**声明式引擎**，config 驱动）。
+
+    与 :func:`derive_pair_state`（legacy）**字段集与语义完全一致**，
+    差别只在「选哪个状态」这一步：
+
+    * legacy：Python 里手写的链式递进；
+    * 声明式：``state_machine.json`` 的 ``pair_states[*].when`` 表达式
+      （累积式写法，复刻同一条链）。
+
+    reasons / metrics / missing / next_action 走同一份实现（见
+    :func:`_pair_evidence_eval`），所以两条路径逐条可比 ——
+    ``tests/test_pair_state_expr_parity.py`` 守着这条线。
+    """
+    from services.common import state_expr
+
+    evidence = dict(evidence or {})
+    criteria = criteria or load_criteria()
+    view = machine_for_scope(SCOPE_PAIR, machine or load_state_machine())
+    states = view.get("states") or {}
+
+    ev = _pair_evidence_eval(evidence, criteria)
+    reasons: List[str] = _prereq_reasons(prerequisites)
+    reasons.extend(ev["reasons"])
+    ready = _prereq_ready(prerequisites)
+
+    # state_expr.flag 不认 "found" 这类字符串真值（legacy 的 _flag 认）⇒ 先归一成 bool
+    norm = dict(evidence)
+    if "zpa_point" in norm:
+        norm["zpa_point"] = _flag(evidence, "zpa_point")
+
+    derived = state_expr.derive_state_declarative(
+        states,
+        norm,
+        criteria,
+        scope=SCOPE_PAIR,
+        require_when=True,
+    )
+    state = str(derived.get("state") or "pair_ready")
+
+    if not ready:
+        if state != "pair_ready":
+            reasons.append(
+                "前置退化 → 结论封顶在 pair_ready（本来满足到 %s，但单比特前置已掉档）" % state
+            )
+        state = "pair_ready"
+
+    missing_map = view.get("missing_by_state") or {}
+    if state in missing_map:
+        missing = list(missing_map.get(state) or [])
+    else:
+        missing = list(PAIR_MISSING_FOR_STATE.get(state) or [])
+    if state == "pair_ready" and not ready:
+        missing = ["prerequisites"] + missing
+
+    sources = view.get("evidence_sources") or {}
+    definition = states.get(state) or {}
+
+    def _source(key: str) -> Dict[str, Any]:
+        if key in sources:
+            return dict(sources.get(key) or {})
+        return dict(PAIR_EVIDENCE_SOURCES.get(key, {}))
+
+    return {
+        "scope": SCOPE_PAIR,
+        "state": state,
+        "state_index": int(definition.get("index", PAIR_STATE_INDEX.get(state, 0))),
+        "description": str(definition.get("description") or PAIR_STATE_DESCRIPTIONS.get(state, "")),
+        "reasons": reasons,
+        "missing": missing,
+        "missing_detail": [{"key": key, **_source(key)} for key in missing],
+        "next_action": str(definition.get("next_action") or PAIR_NEXT_ACTION.get(state, "")),
+        "metrics": ev["metrics"],
         "criteria_version": criteria.get("version"),
         "prerequisites": prerequisites,
         "ready": ready,

@@ -1588,10 +1588,12 @@ class QuantumService(BaseService):
         from services.common.pair_state import (
             build_pair_record,
             derive_pair_state,
+            derive_pair_state_declarative,
             pair_prerequisites,
             normalize_pair,
         )
         from services.common.runrecord import RunRecordWriter
+        from services.common.state_machine import SCOPE_PAIR, load_state_machine, scope_specs
 
         try:
             pair = normalize_pair(data)
@@ -1610,7 +1612,13 @@ class QuantumService(BaseService):
         )
         derived, evidence, sources = self._pair_evidence(records, pair["qubits"], data.get("evidence"))
         evidence, sources, conflicts, drill = self._merge_drill_pair(pair["qubits"], evidence, sources)
-        state = derive_pair_state(evidence, prerequisites=prerequisites)
+        # 判定引擎按 scope 声明走：config = 声明式（state_machine.json 的 when），
+        # legacy = pair_state.py 里手写的链式递进（回退用）。
+        engine = str((scope_specs(load_state_machine()).get(SCOPE_PAIR) or {}).get("engine") or "legacy")
+        if engine == "config":
+            state = derive_pair_state_declarative(evidence, prerequisites=prerequisites)
+        else:
+            state = derive_pair_state(evidence, prerequisites=prerequisites)
         record = build_pair_record(
             qubits=pair["qubits"],
             state_result=state,
