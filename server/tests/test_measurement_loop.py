@@ -289,5 +289,110 @@ class TestPurity(unittest.TestCase):
         self.assertEqual(route["chosen_action"]["params"]["qubit"], "$qubit")
 
 
+class TestAllowlist(unittest.TestCase):
+    def test_normalize_disabled_is_empty(self):
+        self.assertEqual(ml.normalize_allowlist({"enabled": False, "entries": [{"fn": "sq.t1"}]}), [])
+        self.assertEqual(ml.normalize_allowlist({}), [])
+        self.assertEqual(ml.normalize_allowlist(None), [])
+
+    def test_normalize_keeps_fn_with_any_edge_when_edges_absent(self):
+        entries = ml.normalize_allowlist({
+            "enabled": True,
+            "entries": [{"fn": "sq.t1(delay=1)"}, {"fn": " sq.piamp ", "edges": ["e1"]}],
+        })
+        self.assertEqual(entries, [
+            {"fn": "sq.t1", "edges": None},
+            {"fn": "sq.piamp", "edges": ["e1"]},
+        ])
+
+    def test_normalize_drops_entries_without_fn(self):
+        entries = ml.normalize_allowlist({
+            "enabled": True,
+            "entries": [{"edges": ["e1"]}, "sq.t1", {"fn": ""}],
+        })
+        self.assertEqual(entries, [])
+
+    def test_pick_hit_within_allowed(self):
+        picked = ml.allowlist_pick(
+            _route_g3(),
+            [{"fn": "sq.spectroscopy_iq", "edges": ["unknown->freq_locked"]}],
+        )
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["fn"], "sq.spectroscopy_iq")
+
+    def test_pick_outside_allowed_never_escalates(self):
+        # 白名单即使放行了一个 fn，它不在当轮 allowed_actions 内也绝不返回。
+        picked = ml.allowlist_pick(_route_g3(), [{"fn": "sq.piamp", "edges": None}])
+        self.assertIsNone(picked)
+
+    def test_pick_respects_edge_restriction(self):
+        picked = ml.allowlist_pick(
+            _route_g3(),
+            [{"fn": "sq.spectroscopy", "edges": ["freq_locked->amp_calibrated"]}],
+        )
+        self.assertIsNone(picked)
+
+    def test_pick_any_edge_when_edges_none(self):
+        picked = ml.allowlist_pick(_route_g3(), [{"fn": "sq.spectroscopy", "edges": None}])
+        self.assertEqual(picked["fn"], "sq.spectroscopy")
+
+    def test_g3_auto_allowlist_hit_executes(self):
+        plan = ml.plan_round(
+            _route_g3(), "unknown", qubit="q0",
+            auto_allowlist=[{"fn": "sq.spectroscopy", "edges": None}],
+        )
+        self.assertEqual(plan["kind"], ml.KIND_EXECUTE)
+        self.assertEqual(plan["fn"], "sq.spectroscopy")
+        self.assertEqual(plan["selected_by"], "预授权白名单")
+
+    def test_g3_auto_allowlist_miss_stops(self):
+        plan = ml.plan_round(
+            _route_g3(), "unknown",
+            auto_allowlist=[{"fn": "sq.piamp", "edges": None}],
+        )
+        self.assertEqual(plan["kind"], ml.KIND_NEEDS_DECISION)
+        self.assertIsNone(plan["fn"])
+        self.assertIn("白名单未命中", plan["note"])
+
+    def test_g3_human_decision_takes_precedence(self):
+        plan = ml.plan_round(
+            _route_g3(), "unknown", decide_fn="sq.spectroscopy_iq",
+            auto_allowlist=[{"fn": "sq.spectroscopy", "edges": None}],
+        )
+        self.assertEqual(plan["fn"], "sq.spectroscopy_iq")
+        self.assertEqual(plan["selected_by"], "人指定")
+
+    def test_accept_ignores_allowlist(self):
+        # 白名单只在 G3 生效；G1 accept 走模板命中路径。
+        plan = ml.plan_round(
+            _route_accept(), qubit="q0",
+            auto_allowlist=[{"fn": "sq.piamp", "edges": None}],
+        )
+        self.assertEqual(plan["fn"], "sq.t1")
+        self.assertEqual(plan["kind"], ml.KIND_EXECUTE)
+
+
+class TestRoundSummary(unittest.TestCase):
+    def test_fields_present(self):
+        plan = ml.plan_round(
+            _route_g3(), "unknown", qubit="q0",
+            auto_allowlist=[{"fn": "sq.spectroscopy", "edges": None}],
+        )
+        summary = ml._round_summary(1, plan, after="freq_locked")
+        self.assertEqual(summary["round"], 1)
+        self.assertEqual(summary["before_state"], "unknown")
+        self.assertEqual(summary["after_state"], "freq_locked")
+        self.assertTrue(summary["advanced"])
+        self.assertEqual(summary["chosen_fn"], "sq.spectroscopy")
+        self.assertEqual(summary["selected_by"], "预授权白名单")
+        self.assertIn("exit", summary)
+
+    def test_needs_human_flag(self):
+        plan = ml.plan_round(_route_g3(), "unknown")
+        summary = ml._round_summary(1, plan)
+        self.assertTrue(summary["needs_human"])
+        self.assertFalse(summary["advanced"])
+
+
 if __name__ == "__main__":
     unittest.main()

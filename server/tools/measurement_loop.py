@@ -187,6 +187,62 @@ def find_action(
     return None
 
 
+def normalize_allowlist(doc: Any) -> List[Dict[str, Any]]:
+    """把人维护的白名单文档归一化成条目列表（纯函数，不碰文件）。
+
+    文档形如 ``{"enabled": true, "entries": [{"fn": "sq.piamp",
+    "edges": ["freq_locked->amp_calibrated"]}]}``。
+
+    - ``enabled`` 不为真 → 返回 []（G3 恢复默认停人）。
+    - 每条必须有 ``fn``；``edges`` 缺省表示该 fn 的任意边都放行。
+    - 这里只做归一化，**不**判断是否越权；越权由 :func:`allowlist_pick`
+      在当轮 ``allowed_actions`` 内过滤，白名单永远不能放行非法动作。
+    """
+    if not isinstance(doc, dict) or not doc.get("enabled"):
+        return []
+    entries: List[Dict[str, Any]] = []
+    for raw in doc.get("entries") or []:
+        if not isinstance(raw, dict):
+            continue
+        fn = bare_fn(raw.get("fn"))
+        if not fn:
+            continue
+        edges = [str(e) for e in (raw.get("edges") or [])] or None
+        entries.append({"fn": fn, "edges": edges})
+    return entries
+
+
+def load_allowlist(path: Optional[str]) -> List[Dict[str, Any]]:
+    """读人维护的白名单文件；返回归一化条目。路径为空 → []。"""
+    if not path:
+        return []
+    with open(path, "r", encoding="utf-8") as handle:
+        doc = json.load(handle)
+    return normalize_allowlist(doc)
+
+
+def allowlist_pick(
+    route: Optional[Dict[str, Any]], entries: Optional[List[Dict[str, Any]]]
+) -> Optional[Dict[str, Any]]:
+    """在当轮 ``allowed_actions`` 内找第一个命中白名单的动作。
+
+    白名单只「放行」合法边内已存在的动作，绝不新增、绝不越权：候选来自
+    :func:`allowed_actions`（其本身源自 route 的合法边），这里只做匹配过滤。
+    """
+    if not entries:
+        return None
+    for action in allowed_actions(route):
+        fn = bare_fn(action.get("fn"))
+        edge = str(action.get("edge_id") or "")
+        for entry in entries:
+            if fn != entry.get("fn"):
+                continue
+            if entry.get("edges") is not None and edge not in entry["edges"]:
+                continue
+            return action
+    return None
+
+
 def _merge_params(action_params: Any, extra: Optional[Dict[str, Any]], qubit: str) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
     if isinstance(action_params, dict):
@@ -210,8 +266,14 @@ def plan_round(
     decide_params: Optional[Dict[str, Any]] = None,
     strict_params: bool = False,
     terminal: str = TERMINAL_STATE,
+    auto_allowlist: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """把一次 route 结果翻译成「这一轮干什么」。纯函数，不执行任何实验。"""
+    """把一次 route 结果翻译成「这一轮干什么」。纯函数，不执行任何实验。
+
+    ``auto_allowlist`` 为预授权白名单条目（见 :func:`normalize_allowlist`）：
+    仅当 G3（ask_llm）且人未显式指定 decide_fn/decide_edge 时，用它从当轮
+    ``allowed_actions`` 内自动选一个动作；命中不了仍停人。
+    """
     state = str(
         current_state
         or route.get("current_state")
@@ -277,6 +339,7 @@ def plan_round(
         plan["note"] = f"模板命中（{plan['branch']}），不需要人挑"
     elif decision == "ask_llm":
         action: Optional[Dict[str, Any]] = None
+        selected_by = ""
         if decide_fn or decide_edge:
             action = find_action(route, decide_fn, decide_edge)
             if action is None:
@@ -284,17 +347,22 @@ def plan_round(
                 plan["kind"] = KIND_NEEDS_DECISION
                 plan["note"] = f"指定的 {want} 不在 allowed_actions 内，拒绝执行（只用合法边内的动作）"
                 return plan
+            selected_by = "人指定"
         else:
-            plan["kind"] = KIND_NEEDS_DECISION
-            plan["note"] = "模板库没有适用写法（G3），候选已列出，等你指定 --decide-fn"
-            return plan
+            action = allowlist_pick(route, auto_allowlist)
+            if action is None:
+                plan["kind"] = KIND_NEEDS_DECISION
+                plan["note"] = "模板库没有适用写法（G3），白名单未命中，候选已列出，等你指定 --decide-fn"
+                return plan
+            selected_by = "预授权白名单"
 
         plan["fn"] = bare_fn(action.get("fn"))
         plan["edge_id"] = action.get("edge_id")
         plan["params"] = _merge_params(action.get("params"), decide_params, qubit)
         plan["action_kind"] = route.get("action_kind")
         plan["kind"] = KIND_EXECUTE
-        plan["note"] = f"按你指定选 {plan['fn']}（{plan['edge_id']}）"
+        plan["selected_by"] = selected_by
+        plan["note"] = f"按{selected_by}选 {plan['fn']}（{plan['edge_id']}）"
     else:
         plan["kind"] = KIND_NEEDS_DECISION
         plan["note"] = f"未知 decision={plan['decision'] or '（空）'}，不敢自己走"
@@ -486,6 +554,38 @@ def _execute_round(
     }
 
 
+def _round_summary(
+    round_index: int,
+    plan: Dict[str, Any],
+    result: Optional[Dict[str, Any]] = None,
+    after: Optional[str] = None,
+) -> Dict[str, Any]:
+    """把一轮的结果压成 DSH agent 好消费的结构化摘要（纯组装，不碰网络）。"""
+    result = result or {}
+    before = plan.get("state")
+    summary: Dict[str, Any] = {
+        "round": round_index,
+        "before_state": before,
+        "decision": plan.get("decision"),
+        "branch": plan.get("branch"),
+        "kind": plan.get("kind"),
+        "chosen_fn": plan.get("fn"),
+        "edge_id": plan.get("edge_id"),
+        "selected_by": plan.get("selected_by") or "",
+        "note": plan.get("note") or "",
+        "metrics": result.get("metrics") or {},
+        "evidence": result.get("evidence") or {},
+        "workflow_id": result.get("workflow_id") or "",
+        "run_status": result.get("run_status"),
+        "after_state": after if after is not None else before,
+        "advanced": bool(after is not None and after != before),
+        "needs_human": plan.get("kind") in (KIND_NEEDS_DECISION, KIND_HOLD, KIND_REJECTED),
+        "notes": result.get("notes") or [],
+    }
+    summary["exit"] = exit_code_for(str(plan.get("kind")))
+    return summary
+
+
 def run_loop(
     base: str = DEFAULT_BASE,
     qubit: str = "q0",
@@ -502,19 +602,30 @@ def run_loop(
     dry_run: bool = False,
     reset: bool = False,
     verbose: bool = True,
-) -> int:
-    """跑循环，返回进程退出码（0/2/3/4/5）。"""
+    auto_allowlist: Optional[List[Dict[str, Any]]] = None,
+    step: bool = False,
+) -> Dict[str, Any]:
+    """跑循环，返回结构化结果（含 ``exit`` 退出码与每轮摘要）。
+
+    ``step=True`` 时只跑一轮就返回（DSH agent 单步驾驭用），结构化字段见
+    :func:`_round_summary`。``auto_allowlist`` 为预授权白名单条目。
+    """
     base = base.rstrip("/")
+    total = 1 if step else max_rounds
     if reset:
         cleared = post_json(base, "/api/quantum/qubit/evidence/reset", {"name": qubit}, timeout=30)
         print(f"[重置] 已清空 {qubit} 的演练证据：{cleared.get('removed') or []}")
     if verbose:
-        print(f"循环比特 {qubit} · 网关 {base} · 最多 {max_rounds} 轮"
-              + (" · dry-run（只算不跑）" if dry_run else ""))
+        print(f"循环比特 {qubit} · 网关 {base} · 最多 {total} 轮"
+              + (" · dry-run（只算不跑）" if dry_run else "")
+              + (" · --step 单步" if step else "")
+              + (" · 预授权白名单" if auto_allowlist else ""))
 
     stalled = 0
     previous_state = ""
-    for index in range(1, max_rounds + 1):
+    summaries: List[Dict[str, Any]] = []
+    end_code = 0
+    for index in range(1, total + 1):
         state_resp = read_state(base, qubit, timeout)
         before = state_name(state_resp)
         route = post_json(base, "/api/quantum/qubit/route", {"name": qubit}, timeout=timeout)
@@ -526,16 +637,21 @@ def run_loop(
             decide_edge=decide_edge,
             decide_params=decide_params,
             strict_params=strict_params,
+            auto_allowlist=auto_allowlist,
         )
         if verbose:
-            _print_plan(plan, index, max_rounds, qubit)
+            _print_plan(plan, index, total, qubit)
 
         if plan["kind"] == KIND_DONE:
             print(f"\n[完成] {qubit} 已经是 {TERMINAL_STATE}，标定结束。")
-            return 0
+            summaries.append(_round_summary(index, plan, after=before))
+            end_code = 0
+            break
         if plan["kind"] != KIND_EXECUTE:
             print(f"\n[停下] kind={plan['kind']} → exit {exit_code_for(plan['kind'])}")
-            return exit_code_for(plan["kind"])
+            summaries.append(_round_summary(index, plan, after=before))
+            end_code = exit_code_for(plan["kind"])
+            break
 
         result = _execute_round(
             base,
@@ -548,7 +664,9 @@ def run_loop(
         )
         if dry_run:
             print("[dry-run] 到此为止：确认无误后去掉 --dry-run 再跑")
-            return 0
+            summaries.append(_round_summary(index, plan, result=result, after=before))
+            end_code = 0
+            break
 
         after_resp = read_state(base, qubit, timeout)
         after = state_name(after_resp)
@@ -556,21 +674,29 @@ def run_loop(
         if verbose:
             print("       刷新 http://localhost:8081/control 看 ① 状态转移 ② QWF 流程图 ③ 本次运行图")
 
+        summaries.append(_round_summary(index, plan, result=result, after=after))
+
         if after == before:
             stalled += 1
             if stalled >= MAX_STALLED_ROUNDS:
                 print(f"\n[停下] 连续 {stalled} 轮没有推进（模拟后端经常出现「跑了但指标没被采纳」）→ exit 3")
-                return exit_code_for(KIND_NEEDS_DECISION)
+                end_code = exit_code_for(KIND_NEEDS_DECISION)
+                break
         else:
             stalled = 0
             previous_state = after
 
-        if interval and index < max_rounds:
+        if interval and index < total:
             print(f"[停顿] {interval:.0f} 秒后再问下一轮")
             time.sleep(interval)
 
-    print(f"\n[停下] 到了 {max_rounds} 轮上限，当前 {previous_state or state_name(read_state(base, qubit, timeout))}")
-    return 0
+    print(f"\n[停下] 到了 {total} 轮上限，当前 {previous_state or state_name(read_state(base, qubit, timeout))}")
+    return {
+        "qubit": qubit,
+        "exit": end_code,
+        "rounds": summaries,
+        "final_state": previous_state or state_name(read_state(base, qubit, timeout)),
+    }
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────
@@ -591,6 +717,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--strict-params", action="store_true", help="缺真机必需参数时停下而不是继续")
     parser.add_argument("--dry-run", action="store_true", help="只算一轮并打印将提交的 QWF，不真的跑")
     parser.add_argument("--reset", action="store_true", help="开始前清空演练证据")
+    parser.add_argument("--step", action="store_true", help="只跑一轮并返回结构化摘要（DSH 驾驭层单步用）")
+    parser.add_argument("--auto-allowlist", default=None,
+                        help="G3 预授权白名单文件路径（人维护；命中且仍在合法边内才自动选 fn）")
     parser.add_argument("--json", action="store_true", help="结束时打印一份 JSON 摘要")
     args = parser.parse_args(argv)
 
@@ -606,7 +735,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
 
     try:
-        code = run_loop(
+        allowlist = load_allowlist(args.auto_allowlist)
+        result = run_loop(
             args.base,
             args.qubit,
             max_rounds=max(1, args.max_rounds),
@@ -620,7 +750,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             strict_params=args.strict_params,
             dry_run=args.dry_run,
             reset=args.reset,
+            auto_allowlist=allowlist,
+            step=args.step,
         )
+        code = result["exit"]
     except RuntimeError as exc:
         print(f"\n[服务不可用] {exc}", file=sys.stderr)
         print("检查 :3002（网关）/ :3003（quantum）/ :3008（workflow）是否在跑；这三个由人启动。", file=sys.stderr)
@@ -630,7 +763,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 130
 
     if args.json:
-        print(json.dumps({"qubit": args.qubit, "exit": code}, ensure_ascii=False))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     return code
 
 

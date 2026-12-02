@@ -73,9 +73,30 @@ py -3.12 server/tools/measurement_loop.py --qubit q0 --decide-fn sq.spectroscopy
 
 `--decide-fn` 必须出现在上一轮的 `[候选]` 里，不在里面脚本会直接拒绝。
 
+### G3 预授权白名单（人显式授权后才自动选）
+
+G3 的默认行为**仍是停下由人指定 `--decide-fn`**。唯一的例外是人事先在
+`server/config/measurement_allowlist.json`（人维护，agent 不改）登记了 `fn` + 边：
+命中白名单、且当轮仍在 `allowed_actions`/`allowed_edges` 内时，可以自动选，不必每轮问人。
+
+```bash
+# 跑一轮（单步驾驭）：查状态→路由→执行→证据落盘→再查状态，返回结构化 JSON
+py -3.12 server/tools/measurement_loop.py --qubit q0 --step \
+  --auto-allowlist server/config/measurement_allowlist.json --json
+```
+
+- `--step` 只跑一轮就返回，JSON 里 `rounds[0]` 含 `before_state` / `decision` /
+  `chosen_fn` / `selected_by`（人指定 or 预授权白名单）/ `metrics` / `evidence` /
+  `after_state` / `advanced` / `needs_human`。智能体据此判断该继续、汇报还是停。
+- 白名单**不构成越权提权**：白名单外、越界（不在当轮 `allowed_actions` 内）、
+  G0/G4/闸门拦截，一律停下交人（退出码 2/3/4），脚本绝不自造动作。
+- `enabled: false` 或文件不存在时白名单不生效，G3 回到默认停人。
+- 白名单只配 `fn` 和 `edges`；`fn` 与边必须和 `state_machine.json` 的合法边一致。
+
 ## 五、硬规矩
 
 1. **只用 `allowed_edges` 内的动作**。不在候选里的实验不做，哪怕它「看起来更该跑」。
+   白名单也只能在这条线内放行，不能越界。
 2. **不改 `server/config/`**。`state_machine.json`（结构）与 `lab_criteria.json`（阈值）是真源，
    改它们等于改判据，必须由人决定。
 3. **不动 `vendor/OpenQWF/`**（上游 submodule）；DSL 语义改动只在 `Secsix/OpenQWF` 做。
