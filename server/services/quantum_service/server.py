@@ -886,6 +886,8 @@ class QuantumService(BaseService):
             return self._handle_qubit_route(data)
         elif path == "/qubit/templates":
             return self._handle_qubit_templates(data)
+        elif path == "/qubit/templates/write":
+            return self._handle_qubit_template_write(data)
         elif path == "/qubit/templates/outcome":
             return self._handle_qubit_template_outcome(data)
         elif path == "/qubit/templates/refresh":
@@ -1914,6 +1916,60 @@ class QuantumService(BaseService):
         except Exception as exc:
             return {"success": False, **error_envelope("internal_error", str(exc))}
 
+    def _handle_qubit_template_write(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """跑完一轮把「边 + 动作 + 成败」回写进模板库（**写盘**：只动模板库，不碰硬件/台账）。
+
+        请求::
+
+            {"edge": "unknown->freq_locked", "fn": "sq.spectroscopy",
+             "success": true, "params": {"qubit": "$qubit"}, "scope": "qubit",
+             "source": "loop", "run_id": "loop_xxx", "note": "..."}
+
+        同一「边 + 动作 + 参数」永远是同一条模板（幂等）；已有模板的观测计数**不清零**，
+        只是追加一次结果。连续成功攒够 ``consecutive_success_for_promote`` 次后模板
+        升到 ``promoted``，Router 的 G1 才会自动命中（不必再问人挑写法）。
+        """
+        edge = str(data.get("edge") or data.get("edge_id") or "").strip()
+        fn = data.get("fn") or data.get("function")
+        success = data.get("success")
+        if not edge or not fn:
+            return {
+                "success": False,
+                **error_envelope("validation_error", "edge 与 fn 都要给"),
+            }
+        if not isinstance(success, bool):
+            return {
+                "success": False,
+                **error_envelope("validation_error", "success (bool) is required"),
+            }
+        try:
+            store = self._template_store()
+            result = store.record_run(
+                edge=edge,
+                fn=str(fn),
+                success=success,
+                params=data.get("params") if isinstance(data.get("params"), dict) else None,
+                scope=str(data.get("scope") or "qubit"),
+                source=str(data.get("source") or "loop"),
+                run_id=data.get("run_id"),
+                note=str(data.get("note") or ""),
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return {
+                "success": False,
+                **error_envelope("validation_error", str(result.get("detail") or result.get("error"))),
+            }
+        template = result["template"]
+        return {
+            "success": True,
+            "template": template,
+            "transition": result.get("transition") or "",
+            "promoted": bool(result.get("promoted")),
+            "degraded": bool(result.get("degraded")),
+        }
+
     def _handle_qubit_template_outcome(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """记一次实测结果（**写盘**：只更新模板库，不碰硬件/台账）。
 
@@ -2248,6 +2304,9 @@ class QuantumService(BaseService):
             "modes": ["off", "shadow", "enforce"],
             "stats": stats,
             "shadow": shadow,
+            # 写闸门当前状态（allow_execute / allow_set_params）：单写者模式之外
+            # 的另一道闸，一并暴露，方便调用方一眼看出「现在能不能写」。
+            "actuation": self._actuation_flags(),
             "hint": (
                 "writer_mode 在 config/fallback_config.json 的 quantum_service.actuation 下配置，"
                 "每请求读取（热生效）；默认 shadow 只观测不改变执行路径"

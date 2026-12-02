@@ -183,6 +183,78 @@ class TemplateStore:
             "transition": updated.get("last_transition") or "",
         }
 
+    def record_run(
+        self,
+        *,
+        edge: str,
+        fn: str,
+        success: bool,
+        params: Optional[Dict[str, Any]] = None,
+        scope: str = "qubit",
+        source: str = "loop",
+        run_id: Optional[str] = None,
+        note: str = "",
+        now: Optional[float] = None,
+        alpha: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """跑完一轮就把「边 + 动作」记进模板库（幂等 + 不清零已有观测）。
+
+        与 :meth:`upsert` 的区别：upsert 按 id **整条覆盖**（观测计数会被清零），
+        这里在同一条模板上**追加**一次结果，已有 observed / status / history 原样保留。
+
+        同一「边 + 动作 + 参数」永远落在同一条模板上（:func:`tpl.auto_template_id`），
+        所以循环每轮回写一次即可把连续成功攒到 ``promoted``（G1 的命中条件）。
+        """
+        fn = tpl.normalize_fn(fn)
+        edge = str(edge or "").strip()
+        if not edge or not fn:
+            return {"ok": False, "error": "validation_error", "detail": "edge 与 fn 都要给"}
+        action_params = params if isinstance(params, dict) else {}
+        raw: Dict[str, Any] = {
+            "edge": edge,
+            "action": {"fn": fn, "params": dict(action_params)},
+            "scope": str(scope or "qubit"),
+            "source": str(source or "loop"),
+        }
+        if note:
+            raw["note"] = note
+        candidate = tpl.normalize_template(raw)
+
+        items = self.instances()
+        target: Optional[Dict[str, Any]] = None
+        for item in items:
+            if str(item.get("id")) == str(candidate["id"]):
+                target = item
+                break
+        if target is None:
+            target = candidate
+        else:
+            # 已存在：只更新说明性字段，观测/晋退状态一律保留
+            merged = dict(target)
+            if note:
+                merged["note"] = note
+            merged["scope"] = candidate.get("scope") or merged.get("scope")
+            merged["source"] = candidate.get("source") or merged.get("source")
+            target = tpl.normalize_template(merged)
+
+        updated = tpl.apply_outcome(target, success, now=now, run_id=run_id, alpha=alpha)
+        replaced = False
+        for index, item in enumerate(items):
+            if str(item.get("id")) == str(updated["id"]):
+                items[index] = updated
+                replaced = True
+                break
+        if not replaced:
+            items.append(updated)
+        self._save_instances(items)
+        return {
+            "ok": True,
+            "template": updated,
+            "promoted": updated.get("status") == "promoted",
+            "degraded": updated.get("status") == "degraded",
+            "transition": updated.get("last_transition") or "",
+        }
+
     def _locate(
         self,
         items: List[Dict[str, Any]],

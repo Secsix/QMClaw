@@ -25,6 +25,7 @@ author: qmclaw
 | 某比特/某个 scope 的当前状态、缺什么证据 | `POST /api/quantum/qubit/state` | |
 | 状态机路由判定（G0–G4，纯计算不执行） | `POST /api/quantum/qubit/route` | |
 | 模板库（G1/G2 的唯一开关） | `GET /api/quantum/qubit/templates` | |
+| 把一轮的「边 + 动作 + 成败」回写模板库（连续成功攒够 → promoted → G1 自动命中） | `POST /api/quantum/qubit/templates/write` | |
 | 按 kind 拟合数据集，产出物理量与证据 | `POST /api/analysis/fit` | |
 | 能拟合哪些 kind | `GET /api/analysis/fit/kinds` | |
 | 运行指标 → 状态机证据键的唯一换算 | `POST /api/analysis/metrics/convert` | |
@@ -42,7 +43,7 @@ author: qmclaw
 | hermes | 3012 | `/api/hermes` | 11 |
 | image | 3007 | `/api/image` | 6 |
 | llm | 3006 | `/api/llm` | 3 |
-| quantum | 3003 | `/api/quantum` | 46 |
+| quantum | 3003 | `/api/quantum` | 47 |
 | qubitclient | 3010 | `（不对外）` | 10 |
 | workflow | 3008 | `/api/workflow` | 19 |
 
@@ -163,6 +164,7 @@ author: qmclaw
 - `/qubit/pair/route`
 - `/qubit/route`
 - `/qubit/templates`
+- `/qubit/templates/write`
 - `/qubit/templates/outcome`
 - `/qubit/templates/refresh`
 - `/qubit/templates/retire`

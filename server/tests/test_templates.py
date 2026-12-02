@@ -15,8 +15,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import tempfile
 import unittest
+from pathlib import Path
+
+try:  # 直接跑文件与作为包导入两种方式都要能用
+    from tests.tempdirs import make_temp_dir
+except ImportError:  # pragma: no cover - 直接 python tests/xxx.py 时
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from tempdirs import make_temp_dir
 
 from services.common import templates as tpl
 from services.common.template_store import TemplateStore
@@ -390,7 +398,7 @@ class TestStoreFeedsRouter(unittest.TestCase):
     """O4 的真正意义：运行期实例能被 Router 看见（否则永远走 G3）。"""
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="qmclaw-tpl-router-")
+        self.dir = make_temp_dir("qmclaw-tpl-router-")
         self.store = TemplateStore(path=os.path.join(self.dir, "templates.json"), machine=_machine())
 
     def tearDown(self):
@@ -463,7 +471,7 @@ class TestStoreFeedsRouter(unittest.TestCase):
 
 class TestTemplateStore(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="qmclaw-tpl-")
+        self.dir = make_temp_dir("qmclaw-tpl-")
         self.path = os.path.join(self.dir, "templates.json")
         self.store = TemplateStore(path=self.path, machine=_machine())
 

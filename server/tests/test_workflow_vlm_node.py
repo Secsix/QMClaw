@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +25,7 @@ _SERVER_DIR = Path(__file__).resolve().parents[1]
 if str(_SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(_SERVER_DIR))
 
+from tests.tempdirs import TemporaryDirectory
 from services.workflow_service.server import WorkflowService  # noqa: E402
 
 
@@ -47,7 +47,7 @@ def _bare_service(base_url):
 
 class TestVlmNode(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = TemporaryDirectory()
         self.image = Path(self._tmp.name) / "plot.png"
         self.image.write_bytes(b"\x89PNG\r\n\x1a\n")
 

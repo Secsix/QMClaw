@@ -140,6 +140,17 @@ PARAM_HINTS: Dict[str, Dict[str, str]] = {
 
 EVIDENCE_SOURCE = "loop"
 
+#: 回写模板库时怎么把运行状态翻成成/败（与服务端 templates.py 同口径）
+try:
+    from services.common.templates import FAILURE_STATUSES as TEMPLATE_FAILURE_STATUSES
+    from services.common.templates import SUCCESS_STATUSES as TEMPLATE_SUCCESS_STATUSES
+except ImportError:  # pragma: no cover - 独立跑时理论上不会走到
+    TEMPLATE_SUCCESS_STATUSES = ("completed", "ok", "success")
+    TEMPLATE_FAILURE_STATUSES = ("failed", "failure", "error", "timeout", "aborted", "cancelled", "stuck")
+
+#: 回写模板时用的来源标记（模板库里看得到：这条写法是循环跑出来的）
+TEMPLATE_SOURCE = "loop"
+
 
 # ── 纯函数（单测对象，不碰网络） ──────────────────────────────────────────
 
@@ -411,7 +422,11 @@ def _arg_text(value: Any) -> str:
 def render_args(params: Optional[Dict[str, Any]]) -> str:
     if not isinstance(params, dict) or not params:
         return ""
-    parts = [f"{key} {_arg_text(value)}" for key, value in params.items()]
+    # qubit 由 measure 块的 `qubit $env.qubit` 绑定，这里再写一遍会重复绑定
+    items = [(key, value) for key, value in params.items() if key != "qubit"]
+    if not items:
+        return ""
+    parts = [f"{key} {_arg_text(value)}" for key, value in items]
     return "    args { " + "  ".join(parts) + " }\n"
 
 
@@ -562,6 +577,81 @@ def _execute_round(
     }
 
 
+def _template_params(qubit: str) -> Dict[str, Any]:
+    """模板里只固化「作用在哪个比特上」。
+
+    真机必需的一次性数值参数（freq / zpa / amp）**不进模板** —— 模板是跨比特复用的，
+    把某个比特的频率固化进去，换个比特就是错的实验。参数每轮照旧由人给
+    （``--decide-params``）或由人预授权的策略给。
+    """
+    return {"qubit": "$qubit"} if qubit else {}
+
+
+def _writeback_template(
+    base: str,
+    plan: Dict[str, Any],
+    result: Dict[str, Any],
+    qubit: str,
+    *,
+    timeout: float = 30.0,
+) -> Optional[Dict[str, Any]]:
+    """把这一轮「边 + 动作 + 成败」回写进模板库（回写失败只告警，不中断循环）。
+
+    成败口径与服务端模板库一致：
+
+    - 运行成功**且有指标/证据** ⇒ 记一次成功（「跑了但没产出数据」不算数）；
+    - 运行失败（failed / timeout / stuck …）⇒ 记一次失败；
+    - 其它状态（跑挂了、状态不明）⇒ 不记（不猜）。
+
+    连续成功攒够 ``consecutive_success_for_promote`` 次后模板升到 ``promoted``，
+    Router 的 G1 就会自动命中 —— 这就是「G3 只问一次，之后自己走」的那条闭环。
+    """
+    status = str(result.get("run_status") or "").strip().lower()
+    metrics = result.get("metrics") or {}
+    evidence = result.get("evidence") or {}
+    if status in TEMPLATE_SUCCESS_STATUSES:
+        if not metrics and not evidence:
+            print("[模板] 本次没产出指标/证据，不记入模板库（不把「跑了」当「成了」）")
+            return None
+        success = True
+    elif status in TEMPLATE_FAILURE_STATUSES:
+        success = False
+    else:
+        print(f"[模板] 运行状态是 {status or '（空）'}，不在成/败口径里，不记入模板库")
+        return None
+
+    edge = plan.get("edge_id")
+    fn = plan.get("fn")
+    if not edge or not fn:
+        return None
+    payload = {
+        "edge": edge,
+        "fn": fn,
+        "success": success,
+        "params": _template_params(qubit),
+        "scope": "qubit",
+        "source": TEMPLATE_SOURCE,
+        "run_id": result.get("workflow_id") or "",
+        "note": f"循环：{fn} via {edge} @ {qubit}",
+    }
+    try:
+        resp = post_json(base, "/api/quantum/qubit/templates/write", payload, timeout=timeout)
+    except Exception as exc:  # 网关没起 / 后端不在：只告警，不影响这一轮实验
+        print(f"[模板] 回写失败（不影响本轮）：{exc}")
+        return None
+    if not resp.get("success"):
+        print(f"[模板] 回写失败（不影响本轮）：{resp.get('error') or resp.get('error_code') or '未知错误'}")
+        return None
+    template = resp.get("template") or {}
+    transition = resp.get("transition") or ""
+    print(
+        f"[模板] 已回写 {template.get('id')} · {template.get('status')}"
+        + (f" · {transition}" if transition else "")
+        + f" · 成功率 {template.get('success_rate')}"
+    )
+    return resp
+
+
 def _round_summary(
     round_index: int,
     plan: Dict[str, Any],
@@ -589,6 +679,7 @@ def _round_summary(
         "advanced": bool(after is not None and after != before),
         "needs_human": plan.get("kind") in (KIND_NEEDS_DECISION, KIND_HOLD, KIND_REJECTED),
         "notes": result.get("notes") or [],
+        "template": result.get("template") or {},
     }
     summary["exit"] = exit_code_for(str(plan.get("kind")))
     return summary
@@ -675,6 +766,11 @@ def run_loop(
             summaries.append(_round_summary(index, plan, result=result, after=before))
             end_code = 0
             break
+
+        # 回写模板库：这一轮「边 + 动作 + 成败」记下来，连续成功攒够 → G1 自动命中
+        writeback = _writeback_template(base, plan, result, qubit, timeout=timeout)
+        if writeback:
+            result["template"] = writeback.get("template") or {}
 
         after_resp = read_state(base, qubit, timeout)
         after = state_name(after_resp)

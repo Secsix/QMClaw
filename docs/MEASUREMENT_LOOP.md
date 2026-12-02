@@ -96,7 +96,30 @@ python server/tools/measurement_loop.py --qubit q0 --decide-fn sq.spectroscopy \
 
 真实台账证据**优先级更高**：同一个键两边都有时，台账那份留着，演练那份被丢弃并记入 `conflicts`。
 
-## 5. 常用命令
+## 6. 模板回写：G3 只问一次，之后自己走
+
+循环每跑完一轮，会把这一轮的「边 + 动作 + 成败」**回写进模板库**：
+
+```
+POST /api/quantum/qubit/templates/write
+{"edge": "unknown->freq_locked", "fn": "sq.spectroscopy", "success": true,
+ "params": {"qubit": "$qubit"}, "scope": "qubit", "source": "loop", "run_id": "loop_xxx"}
+```
+
+- 同一「边 + 动作 + 参数」永远落在**同一条模板**上（幂等），已有模板的观测计数**不清零**，
+  只是追加一次结果；连续成功攒够 `consecutive_success_for_promote`（默认 3）次后，
+  模板升到 `promoted`，Router 的 **G1** 才会自动命中（不必再问人挑写法）。
+- **成败口径**：运行成功**且有指标/证据**才算成功（"跑了但没产出数据"不记）；
+  失败（failed / timeout / stuck …）记一次失败；状态不明**不记**（不猜）。
+- 模板里**只固化比特占位** `$qubit`：频率、ZPA、幅度这些真机一次性数值参数不进模板
+  —— 模板要跨比特复用，固化某个比特的频率换个比特就是错的实验。
+- 回写只写模板库（`server/data/state_ledger/templates.json`），不碰硬件、不碰台账，
+  因此**不受写闸门约束**；真正下发实验仍走 `/execute` 的闸门。
+- 回写失败（网关没起等）只告警，不中断这一轮实验。
+
+模板库现状见 `server/config/state_machine.json`（出厂 `templates: []`）+ 运行期实例文件。
+
+## 7. 常用命令
 
 ```bash
 # 只看状态和下一步，不发实验
@@ -119,16 +142,17 @@ python server/tools/measurement_loop.py --qubit q0 --step \
   --auto-allowlist server/config/measurement_allowlist.json --json
 ```
 
-## 6. 已知现象（不是 bug）
+## 8. 已知现象（不是 bug）
 
 - **模拟后端会跳档**：`sq.piamp` 的 `separation` 折算出 `contrast>0.7`，一轮就从 `freq_locked` 跳到
   `state_discriminated`，`amp_calibrated` 不出现。真机上这两步是分开的，判据与边表没变。
 - **一轮可能什么都不产出**：某些实验在模拟后端只回一个非证据指标（如 `pi_amplitude`），
   换算后为空 → 不写证据 → 状态不动。脚本连续两轮没推进就停下（exit 3），不空转。
-- **模板库目前是空的**（`server/config/state_machine.json` 的 `templates: []`），所以真实运行时
-  **每轮都会落 G3**。等真机跑够样本、模板晋升后才会走 G1 自动执行 —— 这是刻意的「先有人把关」。
+- **出厂模板库是空的**（`server/config/state_machine.json` 的 `templates: []`），所以**第一轮**
+  必然落 G3（交人挑写法）；之后循环会把结果回写进模板库，同一条写法连续成功 3 次后
+  模板 `promoted`，后续同一条边就自动走 G1 —— 先有人把关一次，之后不再重复问。
 
-## 7. 和演示剧本的分工
+## 9. 和演示剧本的分工
 
 | | `server/tools/demo_control_console.py` | `server/tools/measurement_loop.py` |
 |---|---|---|

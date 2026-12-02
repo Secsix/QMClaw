@@ -9,9 +9,9 @@
 import copy
 import json
 import os
-import tempfile
 import unittest
 
+from tests.tempdirs import TemporaryDirectory
 from services.common import machine_profile as mp
 from services.common import state_machine as sm
 
@@ -93,7 +93,7 @@ class TestScopeDeclarations(unittest.TestCase):
 
 class TestCapabilityFiltering(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
     def test_no_profile_enables_everything(self):

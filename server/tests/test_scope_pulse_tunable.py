@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import unittest
 
+from tests.tempdirs import TemporaryDirectory
 from services.common import machine_profile as mp
 from services.common import state_expr, state_machine as sm
 from services.common.metrics import evaluate, load_criteria
@@ -139,7 +140,6 @@ class TestScopeEndpoints(unittest.TestCase):
     """`/qubit/state` 与 `/qubit/state_table` 的 scope 参数（P4 前端要用）。"""
 
     def setUp(self):
-        import tempfile
         from unittest import mock
 
         from services.quantum_service.server import QuantumService
@@ -148,7 +148,7 @@ class TestScopeEndpoints(unittest.TestCase):
 
         self._mock = mock
         self.svc = object.__new__(QuantumService)
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.svc._evidence_store = lambda: EvidenceStore(
             path=os.path.join(self.tmp.name, "evidence.json")

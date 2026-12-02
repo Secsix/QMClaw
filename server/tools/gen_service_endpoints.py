@@ -68,6 +68,7 @@ SEMANTIC_HIGHLIGHTS: Sequence[Tuple[str, str, str]] = (
     ("POST", "/api/quantum/qubit/state", "某比特/某个 scope 的当前状态、缺什么证据"),
     ("POST", "/api/quantum/qubit/route", "状态机路由判定（G0–G4，纯计算不执行）"),
     ("GET", "/api/quantum/qubit/templates", "模板库（G1/G2 的唯一开关）"),
+    ("POST", "/api/quantum/qubit/templates/write", "把一轮的「边 + 动作 + 成败」回写模板库（连续成功攒够 → promoted → G1 自动命中）"),
     ("POST", "/api/analysis/fit", "按 kind 拟合数据集，产出物理量与证据"),
     ("GET", "/api/analysis/fit/kinds", "能拟合哪些 kind"),
     ("POST", "/api/analysis/metrics/convert", "运行指标 → 状态机证据键的唯一换算"),

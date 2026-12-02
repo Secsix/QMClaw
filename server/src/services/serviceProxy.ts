@@ -393,6 +393,13 @@ export function createServiceProxy() {
     res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
   });
 
+  // 模板回写（驾驭层跑完一轮就把「边 + 动作 + 成败」记进来）：
+  // 连续成功攒够次数 → 模板 promoted → Router 的 G1 自动命中，不必再问人挑写法。
+  proxy.post('/quantum/qubit/templates/write', async (req, res) => {
+    const result = await proxyToService('quantum', '/qubit/templates/write', 'POST', req.body ?? {});
+    res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
+  });
+
   proxy.post('/quantum/qubit/templates/refresh', async (req, res) => {
     const result = await proxyToService('quantum', '/qubit/templates/refresh', 'POST', req.body ?? {});
     res.status(result.ok ? 200 : 502).json(result.data ?? { error: result.error });
