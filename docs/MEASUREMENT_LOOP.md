@@ -61,6 +61,22 @@ python server/tools/measurement_loop.py --qubit q0 --decide-fn sq.spectroscopy \
 
 状态存在服务端（`/qubit/state` 每次现算），所以**续跑不丢进度**，也不需要脚本自己存上下文。
 
+### G3 的预授权白名单（谁拍板的边界）
+
+「G3 该做哪个」这件事的**判定权在驾驭层**，不在机制层。机制层（`router.route()`）在 G3
+只产出「**允许**哪些动作」（`llm_task.allowed_actions` / `allowed_edges`），永远不替驾驭层挑。
+驾驭层有两种拍板方式，二者都在合法边内、都不越权：
+
+1. 人当轮显式 `--decide-fn` / `--decide-edge`（默认方式，见上）；
+2. 人**事先**在 `server/config/measurement_allowlist.json`（人改，agent 不改）登记 `fn`+边，
+   之后用 `--step --auto-allowlist` 让脚本在 G3 命中白名单时自动选、不必每轮问人
+   （详见 skill `qmclaw-measurement-loop`）。
+
+白名单只在驾驭层这一处实现，**不下沉到机制层**：否则「G3 选谁」就有两份真源
+（机制层 `route()` 一份、驾驭层一份），分层边界会重新糊掉。机制层保持纯函数——
+不读配置文件、不读对话上下文、不访问文件。白名单**不构成越权提权**：白名单外、
+越界（不在当轮 `allowed_actions` 内）、G0/G4/闸门拦截一律停下交人（退出码 2/3/4）。
+
 ## 4. 证据从哪来
 
 一次 run 结束后，脚本从节点的 `result.metrics` 取指标，按固定口径换成状态机认的键：
@@ -94,6 +110,13 @@ python server/tools/measurement_loop.py --qubit q0 --max-rounds 8 --interval 15
 
 # 缺真机必需参数就停下（默认只在提示里说，模拟后端不拦）
 python server/tools/measurement_loop.py --qubit q0 --strict-params --decide-fn sq.spectroscopy
+
+# 单步驾驭：跑一轮就返回结构化 JSON（状态/路由/证据/状态转移），DSH agent 据此判断继续还是停
+python server/tools/measurement_loop.py --qubit q0 --step --json
+
+# G3 预授权白名单：命中且仍在合法边内才自动选 fn，白名单外/越界仍停人
+python server/tools/measurement_loop.py --qubit q0 --step \
+  --auto-allowlist server/config/measurement_allowlist.json --json
 ```
 
 ## 6. 已知现象（不是 bug）

@@ -11,9 +11,11 @@ import sys
 import unittest
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parent.parent / "tools"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+SERVER = Path(__file__).resolve().parent.parent
+TOOLS = SERVER / "tools"
+for _p in (SERVER, TOOLS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import measurement_loop as ml  # noqa: E402
 
@@ -392,6 +394,51 @@ class TestRoundSummary(unittest.TestCase):
         summary = ml._round_summary(1, plan)
         self.assertTrue(summary["needs_human"])
         self.assertFalse(summary["advanced"])
+
+
+class TestMechanismHandoff(unittest.TestCase):
+    """守住机制层↔驾驭层的唯一接缝：G3 只给允许集，选谁由驾驭层白名单决定。"""
+
+    def test_real_route_g3_allowed_actions_feed_allowlist_pick(self):
+        from services.common.router import route
+        from services.common.state_machine import load_state_machine
+
+        machine = copy.deepcopy(load_state_machine())
+        machine["templates"] = []
+        record = {
+            "qubit": "q0",
+            "scope": {"type": "qubit", "qubits": ["q0"], "coupler": None},
+            "state": "unknown",
+            "state_index": 0,
+            "state_version": "1.0.0",
+            "criteria_version": "1.0.0",
+            "evidence": {},
+            "conflicts": [],
+            "reasons": [],
+            "missing": [],
+            "decided_at": 0,
+            "expires_at": None,
+        }
+        actions = [{"fn": "sq.spectroscopy", "edge_id": "unknown->freq_locked"}]
+        env = {
+            "actuation": {"allow_execute": True, "allow_set_params": True},
+            "now": 1000000.0,
+        }
+        out = route(
+            record, actions, criteria={"version": "1.0.0"},
+            history={}, environment=env, machine=machine,
+        )
+
+        # 机制层在 G3 不替驾驭层挑动作。
+        self.assertEqual(out["decision"], "ask_llm")
+        self.assertEqual(out["branch"], "G3")
+        self.assertIsNone(out["chosen_action"])
+        # 它只给「允许哪些」，且结构能被驾驭层的白名单原样消费。
+        picked = ml.allowlist_pick(out, [{"fn": "sq.spectroscopy", "edges": None}])
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["fn"], "sq.spectroscopy")
+        # 白名单外的 fn 即使登记，也越不过当轮 allowed_actions。
+        self.assertIsNone(ml.allowlist_pick(out, [{"fn": "sq.piamp", "edges": None}]))
 
 
 if __name__ == "__main__":
