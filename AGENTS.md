@@ -147,7 +147,10 @@ agent 的长期记忆存放在 `server/config/memory/`，**整个目录都在 `.
 ## 测控运行与驾驭层
 
 标定一个比特只有一条入口：`server/tools/measurement_loop.py` —— 每轮先问 `/qubit/state`，再问 `/qubit/route`，
-**只在 `allowed_edges` 内选动作**；G3（模板库没有可用写法）**必须停下由人指定** `--decide-fn`，不做自动选择。
+**只在 `allowed_edges` 内选动作**。G3（模板库没有可用写法）的默认行为**仍是停下由人指定** `--decide-fn`；
+唯一的例外是**人显式预授权的白名单**：`server/config/measurement_allowlist.json`（人改，agent 不改）里
+登记的 `fn` + 边，在 G3 命中且当轮仍在 `allowed_edges`/`allowed_actions` 内时才允许自动选
+（`--step --auto-allowlist`）；**白名单外、越界、G0/G4/闸门拦截一律停下交人**，白名单绝不构成越权提权。
 操作规程见 DSH skill `qmclaw-measurement-loop`，契约与退出码见 `docs/MEASUREMENT_LOOP.md`。
 
 - 任何实验都必须先落成 QWF 再提交（执行层唯一入口），不直接拼 `sq.xxx(...)` 代码
