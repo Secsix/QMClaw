@@ -106,6 +106,19 @@ class ExperimentOutcome:
     extra: Dict[str, Any] = field(default_factory=dict)
     plot_type: str = "line"
 
+    # --- 绘图协议扩展 ------------------------------------------------------
+    # 以前一个实验只能画「一条线 / 一片同色散点」，所以 s21_dis 的两条腔曲线
+    # 只剩一条、allxy 的序列名只能塞进 extra、iqraw 的两簇看不出分群。
+    # 下面三个字段把这三件事变成协议的一部分：
+    labels: List[str] = field(default_factory=list)
+    """类别 x 轴刻度（如 AllXY 的序列名）。长度与 x 一致时生效。"""
+
+    series: List[Dict[str, Any]] = field(default_factory=list)
+    """多曲线：[{"label": str, "x": [...], "y": [...]}]。给了它就画多曲线。"""
+
+    groups: List[str] = field(default_factory=list)
+    """散点分组标签（与 x/y 等长），按组分色 + 图例（如 IQ 的 |0⟩ / |1⟩ 两簇）。"""
+
 
 @dataclass
 class ExperimentSpec:
@@ -147,7 +160,7 @@ _register(ExperimentSpec(
     params={
         "t2_us": {"default": 20.0, "unit": "us", "desc": "T2* 先验值"},
         "t1_us": {"default": 60.0, "unit": "us", "desc": "T1 先验值（热弛豫通道用，默认 3×t2）"},
-        "detuning_hz": {"default": 0.0, "unit": "Hz", "desc": "驱动失谐"},
+        "detuning_hz": {"default": 5.0e4, "unit": "Hz", "desc": "驱动失谐（Hz）；**非零才有干涉条纹**，默认 50 kHz 让 T2* 窗口内可见约 5 个周期"},
         "points": {"default": 41, "unit": "", "desc": "扫描点数"},
         "t_max_us": {"default": None, "unit": "us", "desc": "最大延迟，默认 5×t2_us"},
     },
@@ -158,12 +171,11 @@ _register(ExperimentSpec(
     name="piamp",
     title="Pi Pulse Amplitude",
     approximation="exact",
-    description="Rabi 振荡扫描定标 π 脉冲幅度（幅度→转角用饱和模型）。",
+    description="Rabi 振荡扫描定标 π 脉冲幅度（线性 Rabi：θ=θ_max·a/amp_max）。",
     params={
         "amp_max": {"default": 1.0, "unit": "a.u.", "desc": "扫描上限"},
         "points": {"default": 41, "unit": "", "desc": "扫描点数"},
-        "theta_sat": {"default": 6.283185307179586, "unit": "rad", "desc": "饱和转角"},
-        "sat_k": {"default": 2.0, "unit": "", "desc": "饱和系数 k（θ=θ_sat·tanh(k·a)）"},
+        "theta_max": {"default": 12.566370614359172, "unit": "rad", "desc": "扫描区间两端的最大转角（默认 4π ⇒ 两个完整 Rabi 周期）"},
     },
     impl=f"{_IMPL_MODULE}:_build_piamp",
 ))
@@ -172,11 +184,11 @@ _register(ExperimentSpec(
     name="xeb",
     title="Cross-Entropy Benchmarking",
     approximation="exact",
-    description="随机 Clifford 序列的实测分布与理想分布的 Bhattacharyya 保真度，按深度测衰减。",
+    description="随机 Clifford 序列的线性 XEB 保真度（对噪声一阶敏感），按深度拟合 F(d)=α^d。",
     params={
         "cycles": {"default": 8, "unit": "", "desc": "Clifford 层数（深度扫描上限）"},
         "sequences": {"default": 12, "unit": "", "desc": "每个深度的序列条数"},
-        "error_rate": {"default": 0.01, "unit": "", "desc": "退极化门误差率"},
+        "error_rate": {"default": 0.001, "unit": "", "desc": "退极化门误差率（好芯片量级 0.1%）"},
     },
     impl=f"{_IMPL_MODULE}:_build_xeb",
 ))
@@ -290,11 +302,13 @@ _register(ExperimentSpec(
     name="iqraw",
     title="IQ Raw",
     approximation="model",
-    description="单发读出的 I/Q 点云（含读出误判与相位抖动）。",
+    description="单发读出的 I/Q 点云（色散位移矢量 + 相位抖动 + 读出误判）。",
     params={
         "samples": {"default": 300, "unit": "", "desc": "每个态的样品数"},
         "p_readout": {"default": 0.03, "unit": "", "desc": "读出翻转概率"},
         "phase_sigma": {"default": 0.15, "unit": "rad", "desc": "读出相位抖动"},
+        "separation_amp": {"default": 1.0, "unit": "", "desc": "|1⟩ 相对 |0⟩ 的色散位移矢量长度"},
+        "readout_sigma": {"default": 0.05, "unit": "", "desc": "单次读出的噪声标准差（簇半径）"},
     },
     impl=f"{_IMPL_MODULE}:_build_iqraw",
 ))

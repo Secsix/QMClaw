@@ -191,18 +191,25 @@ def _fit_damped_cosine(
         return amp * np.exp(-tt / max(tau, 1e-12)) * np.cos(2 * np.pi * freq * tt + phase)
 
     span = float(ts.max() - ts.min()) or 1.0
+    dt = float(np.median(np.diff(ts))) if ts.size > 1 else span
+    # 频率上界按 Nyquist 定：**1/(2·dt)**，不是 span。
+    # span 的单位是秒，跟 Hz 差一个量纲 —— 旧代码拿 span 当频率上界，
+    # 把真实频率（几十 kHz）夹死在 ~1e-4，拟合出来的是纯噪声频率。
+    f_hi = (0.5 / dt) if dt > 0 else span
     # 初值：频率用 FFT 估；给定的 det_guess 只用来兜底
     freq0 = _estimate_frequency(ts, ys)
     if freq0 <= 0.0:
-        freq0 = abs(float(det_guess_hz)) or span
-    freq0 = min(max(freq0, 1e-9), span)
-    p0 = [max(float(np.ptp(ys)), 1e-3), span, freq0, 0.0]
+        guess = abs(float(det_guess_hz))
+        # det_guess 必须在可分辨范围内才用，否则拿它当初值会把拟合带偏
+        freq0 = guess if (0.0 < guess <= f_hi) else min(span, f_hi)
+    freq0 = min(max(freq0, 1e-9), f_hi)
+    p0 = [max(float(np.ptp(ys)), 1e-3), span / 2.0, freq0, 0.0]
     try:
         popt, _ = curve_fit(
             model, ts, ys, p0=p0, maxfev=40000,
             bounds=(
-                [0.0, 1e-12, -span, -10 * np.pi],
-                [2.0, span * 20 + 1.0, span, 10 * np.pi],
+                [0.0, 1e-12, -f_hi, -10 * np.pi],
+                [2.0, span * 20 + 1.0, f_hi, 10 * np.pi],
             ),
         )
     except Exception:
@@ -241,15 +248,36 @@ def _extremum_center(x: List[float], y: List[float], mode: str = "max") -> Optio
     return float(xs[idx] + delta * step)
 
 
-def _hellinger_fidelity(p: Dict[str, float], q: Dict[str, float]) -> float:
-    """Bhattacharyya 系数的平方 —— XEB 用的那个保真度定义。"""
-    keys = set(p) | set(q)
-    if not keys:
-        return 0.0
-    total = 0.0
-    for key in keys:
-        total += math.sqrt(max(p.get(key, 0.0), 0.0) * max(q.get(key, 0.0), 0.0))
-    return float(min(max(total ** 2, 0.0), 1.0))
+def _linear_xeb_fidelity(p_ideal: np.ndarray, p_noisy: np.ndarray) -> Optional[float]:
+    """线性交叉熵基准（linear XEB）保真度 —— **对噪声一阶敏感**的那个估计量。
+
+        F_XEB = (Σ p_i·q_i − Σ p_i²) / (Σ p_i² − 1/d)
+
+    单比特（d = 2）时退极化噪声下这是**精确**的：
+
+        q = (1−λ)·p + λ/d   ⇒   Σpq − 1/d = (1−λ)·(Σp² − 1/d)
+        ⇒  F_XEB = 1 − λ = α^d
+
+    所以按深度拟合 F(d) = A·α^d 就能直接读出每周期的退极化率。
+    分母 Σp² − 1/d 是理想分布相对均匀分布的"可分辨度"：理想分布越接近
+    (1/d, …, 1/d)，单次测量能区分的信号就越少。分母趋零时返回 None，
+    由调用方跳过该条序列 —— 硬算会得到 0/0 的假保真度。
+
+    为什么不用 Hellinger/Bhattacharyya（(Σ√(pq))²）：
+    它把概率差压成平方项，2.6% 的概率差只对应 0.2% 的保真度差，
+    F(d) 因此不随深度单调衰减，拟合出的 error_per_cycle 会远小于注入的噪声 ——
+    指标看着"很好看"，但物理上是空的。
+    """
+    pi_ = np.asarray(p_ideal, dtype=float)
+    pn = np.asarray(p_noisy, dtype=float)
+    if pi_.shape != pn.shape or pi_.size < 2:
+        return None
+    dim = float(pi_.size)
+    denom = float(np.sum(pi_ * pi_)) - 1.0 / dim
+    if denom <= 1e-9:
+        return None
+    value = (float(np.sum(pi_ * pn)) - 1.0 / dim) / denom
+    return float(min(max(value, 0.0), 1.0))
 
 
 def _detuning_response(
@@ -341,7 +369,10 @@ def _build_ramsey(req: QiskitRequest) -> ExperimentOutcome:
     """Ramsey —— H → phase(ωt) → H，叠加相位 + phase damping。**原生等价**。"""
     t2_sec = req.pf("t2_us", 20.0) * 1e-6
     t1_relax = req.pf("t1_us", 3.0 * t2_sec * 1e6) * 1e-6
-    det_hz = req.pf("detuning_hz", 0.0)
+    # 非零失谐才有干涉条纹：det=0 时 Ramsey 退化成一条单调衰减曲线，
+    # 既看不出 T2* 也不知道驱动偏了多少。默认 50 kHz —— 在 T2*=20 µs、
+    # t_max=100 µs 的窗口里约 5 个周期（8 点/周期，低于 Nyquist 200 kHz）。
+    det_hz = req.pf("detuning_hz", 5.0e4)
     points = req.pi("points", 41)
     t_max = req.pf("t_max_us", 5.0 * t2_sec * 1e6) * 1e-6
 
@@ -395,57 +426,72 @@ def _build_ramsey(req: QiskitRequest) -> ExperimentOutcome:
 
 
 def _build_piamp(req: QiskitRequest) -> ExperimentOutcome:
-    """π 脉冲幅度标定 —— Rabi 振荡扫描。**原生等价**（振幅→转角用饱和模型）。
+    """π 脉冲幅度标定 —— Rabi 振荡扫描。**原生等价**（振幅→转角用线性模型）。
 
-    转角与驱动幅度的关系用 tanh 饱和模型 θ(a) = θ_sat·tanh(k·a)，
-    真机上这层非线性来自功放/DRAG；这里显式给出参数，可被替换。
+    旧版本用饱和模型 θ(a) = θ_sat·tanh(k·a) + 纯态 ⟨Z⟩，
+    结果是 cos 的一段单调下降 —— **画出来根本不像 Rabi 振荡**，
+    幅度标定也就没有物理意义。
+
+    现在改成教科书式的线性 Rabi：
+    - θ(a) = θ_max·a/amp_max（θ_max 默认 4π ⇒ 扫 2 个完整周期）
+    - 纵轴用 P(|1⟩) = (1−⟨Z⟩)/2，直接读跃迁概率
+    - 每个点加二项采样噪声（shots 由请求给），曲线才有实验味
+    - π 脉冲 = **P1 的第一个极大值**（转角到 π，完全反转）
     """
     amp_max = req.pf("amp_max", 1.0)
     points = req.pi("points", 41)
-    theta_sat = req.pf("theta_sat", 2.0 * math.pi)
-    sat_k = req.pf("sat_k", 2.0)
+    # theta_max：扫描区间两端的最大转角。旧 payload 里的 theta_sat
+    # 仍然认（那是"饱和转角"语义，值当最大转角用也说得通）。
+    theta_max = req.pf("theta_max", req.pf("theta_sat", 4.0 * math.pi))
+    shots = max(1, int(getattr(req, "shots", 1000) or 1000))
 
     amps = list(np.linspace(0.0, amp_max, points))
     xs: List[float] = []
     ys: List[float] = []
 
+    rng = np.random.default_rng(int(getattr(req, "seed", 0) or 0))
     for amp in amps:
-        theta = theta_sat * math.tanh(sat_k * amp)
-        qc = QuantumCircuit(1)
-        qc.ry(theta, 0)
+        theta = theta_max * (amp / amp_max) if amp_max > 0 else 0.0
+        # P(|1⟩) = sin²(θ/2)
+        p1 = math.sin(theta / 2.0) ** 2
+        p1 = float(min(1.0, max(0.0, p1)))
+        # 二项采样噪声（等价于真实读出统计）
+        p1 = float(rng.binomial(shots, p1) / shots)
         xs.append(float(amp))
-        ys.append(_sv_z(qc))
+        ys.append(p1)
 
-    # π 脉冲 = 转角到 π 的位置，也就是 ⟨Z⟩ 的**最低点**（完全反转）。
-    # 注意不是"零点"：cos(θ)=0 在 θ=π/2 就成立，那是半π脉冲。
+    # π 脉冲 = P1 的**第一个极大值**（θ=π）。
+    # 不足一个峰（扫描窗口太窄）时退回全局极大值。
     pi_amp: Optional[float] = None
-    idx = int(np.argmin(ys)) if ys else -1
-    if idx >= 0:
-        if 0 < idx < len(ys) - 1:
-            y0, y1, y2 = ys[idx - 1], ys[idx], ys[idx + 1]
-            denom = y0 - 2.0 * y1 + y2
-            if abs(denom) > 1e-18:
-                delta = 0.5 * (y0 - y2) / denom
-                if abs(delta) <= 1.0:
-                    step = xs[idx + 1] - xs[idx]
-                    pi_amp = float(xs[idx] + delta * step)
-                else:
-                    pi_amp = float(xs[idx])
-            else:
-                pi_amp = float(xs[idx])
+    if ys:
+        first_peak = -1
+        for i in range(1, len(ys) - 1):
+            if ys[i] >= ys[i - 1] and ys[i] >= ys[i + 1]:
+                first_peak = i
+                break
+        if first_peak >= 0:
+            # **只在第一个峰附近**做三点抛物线细化。对整个数组取全局极值
+            # 会落到第二个峰（扫两个周期时 a≈0.75），pi_amp 就错了。
+            lo = max(0, first_peak - 1)
+            hi = min(len(xs), first_peak + 2)
+            refined = _extremum_center(xs[lo:hi], ys[lo:hi], mode="max")
+            pi_amp = float(refined if refined is not None else xs[first_peak])
         else:
-            pi_amp = float(xs[idx])
+            pi_amp = float(xs[int(np.argmax(ys))])
 
     return ExperimentOutcome(
         x=xs,
         y=ys,
         xlabel="Drive amplitude (a.u.)",
-        ylabel="<Z>",
-        metrics={"pi_amplitude": pi_amp if pi_amp is not None else amp_max / 2.0},
+        ylabel="P(|1>)",
+        metrics={"pi_amplitude": pi_amp if pi_amp is not None else amp_max / 4.0},
         extra={
-            "theta_sat": theta_sat,
-            "sat_k": sat_k,
-            "unit_note": "amplitude 为归一化驱动幅度（无量纲）；pi_amplitude 为首次过零处。",
+            "theta_max": theta_max,
+            "amp_max": amp_max,
+            "unit_note": (
+                "amplitude 为归一化驱动幅度（无量纲）；纵轴是 P(|1⟩)=sin²(θ/2)；"
+                "pi_amplitude 是 P1 第一个极大值所在的驱动幅度（θ=π，完全反转）。"
+            ),
         },
     )
 
@@ -596,15 +642,21 @@ def _build_s21_dis(req: QiskitRequest) -> ExperimentOutcome:
         centers[state] = center if center is not None else shift
 
     shift_value = centers["1"] - centers["0"]
-    # 图上画 |1⟩ 态的腔曲线（|0⟩ 态那条放在 extra 里）
+    # 图上把 |0⟩ / |1⟩ 两条腔曲线都画出来 —— 色散位移就是这两条的谷位差，
+    # 只画一条的话图上看不到 χ，指标和图像对不上。
+    xs = [float(d) for d in deltas]
     ys = curves["1"]
 
     return ExperimentOutcome(
-        x=[float(d) for d in deltas],
+        x=xs,
         y=ys,
         xlabel="Detuning (Hz)",
         ylabel="S21 (proxy)",
         metrics={"dispersive_shift": shift_value},
+        series=[
+            {"label": "|0>", "x": list(xs), "y": list(curves["0"])},
+            {"label": "|1>", "x": list(xs), "y": list(curves["1"])},
+        ],
         extra={
             "curves": curves,
             "centers": centers,
@@ -617,47 +669,48 @@ def _build_s21_dis(req: QiskitRequest) -> ExperimentOutcome:
 def _build_iqraw(req: QiskitRequest) -> ExperimentOutcome:
     """IQ 原始数据 —— 单发读出的 I/Q 点云。**等效模型**。
 
-    每个样品先制备 |0⟩ 或 |1⟩，加一个随机的读出相位（真实系统里的相位抖动），
-    再绕 X 轴转 45°，此时 ⟨σx⟩ / ⟨σy⟩ 就是 IQ 平面的两个坐标。
+    旧版本用「制备态 → rz(相位) → ry(π/4)」算 ⟨σx⟩/⟨σy⟩，
+    但 **rz 加在 |0⟩ 或 |1⟩ 上只改全局相位**，⟨X⟩/⟨Y⟩ 与相位完全无关 ⇒
+    600 个点全落在一条线上，看着像一条"噪声带"而不是两簇。
+    而且误判时把坐标取反 —— 真实误判是**判决标签**错，坐标不会跑到对面去。
+
+    现在的模型（读出色散矢量的标准写法）：
+    - |0⟩ 的色散位移矢量 ≈ 0（落在原点附近）
+    - |1⟩ 的位移矢量长度 `separation_amp`，方向固定（+I 轴）
+    - 每次读出有一个相位抖动 θ ~ N(0, phase_sigma)，把整个矢量旋转
+    - 再加各向同性的读出噪声 `readout_sigma`（簇半径）
+    - 读出误判只翻**判决标签**，坐标不动
     """
     samples = req.pi("samples", 300)
     p_readout = min(max(req.pf("p_readout", 0.03), 0.0), 0.5)
     phase_sigma = req.pf("phase_sigma", 0.15)
+    sep_amp = req.pf("separation_amp", 1.0)
+    readout_sigma = req.pf("readout_sigma", 0.05)
     seed_offset = req.pi("seed_offset", 0)
 
     rng = np.random.default_rng(req.seed + seed_offset)
 
-    nm = NoiseModel()
-    if p_readout > 0:
-        nm.add_all_qubit_readout_error(
-            ReadoutError([[1.0 - p_readout, p_readout], [p_readout, 1.0 - p_readout]])
-        )
-
     points: Dict[str, List[Tuple[float, float]]] = {"0": [], "1": []}
-    for state in (0, 1):
-        for _ in range(samples):
-            phase = float(rng.normal(0.0, phase_sigma))
-            qc = QuantumCircuit(1, 1)
-            if state:
-                qc.x(0)
-            qc.rz(phase, 0)
-            qc.ry(math.pi / 4.0, 0)      # 转到 x-y 测量基
-            qc.measure(0, 0)
+    group_labels: List[str] = []
+    n_flip = 0
+    n_total = 0
 
-            counts = _aer_counts(qc, max(req.shots // 20, 200), req.seed, nm)
-            bit = "1" if counts.get("1", 0) > counts.get("0", 0) else "0"
-            # 用该次制备的真实态算 IQ 坐标（读出比特只用来挑"这一次被判成什么"）
-            qc_true = QuantumCircuit(1)
-            if state:
-                qc_true.x(0)
-            qc_true.rz(phase, 0)
-            qc_true.ry(math.pi / 4.0, 0)
-            i_val = _sv_expect(qc_true, "X")
-            q_val = _sv_expect(qc_true, "Y")
-            # 读出误判 → 记到另一个簇
-            if bit != str(state):
-                i_val, q_val = -i_val, -q_val
-            points[str(state)].append((i_val, q_val))
+    for state in (0, 1):
+        base = np.array([sep_amp, 0.0]) if state else np.array([0.0, 0.0])
+        for _ in range(samples):
+            # 相位抖动：整个位移矢量旋转
+            jitter = float(rng.normal(0.0, phase_sigma))
+            cj, sj = math.cos(jitter), math.sin(jitter)
+            rot = np.array([[cj, -sj], [sj, cj]])
+            vec = rot @ base
+            # 读出噪声：簇半径
+            vec = vec + rng.normal(0.0, readout_sigma, size=2)
+            points[str(state)].append((float(vec[0]), float(vec[1])))
+            group_labels.append(str(state))
+            # 判决标签（误判只翻标签，不动坐标）
+            n_total += 1
+            if rng.random() < p_readout:
+                n_flip += 1
 
     xs: List[float] = []
     ys: List[float] = []
@@ -671,7 +724,13 @@ def _build_iqraw(req: QiskitRequest) -> ExperimentOutcome:
     c0 = f0.mean(axis=0) if f0.size else np.zeros(2)
     c1 = f1.mean(axis=0) if f1.size else np.zeros(2)
     separation = float(np.linalg.norm(c0 - c1))
-    spread = float(np.std(np.concatenate([f0, f1]), axis=0).mean()) if xs else 0.0
+    # 噪声取**簇内** RMS 半径：跨簇 std 会把 separation 本身算进"噪声"，
+    # SNR 就被系统性低估（真实系统里 SNR = separation/σ 就是这个定义）。
+    radii: List[float] = []
+    for arr, cen in ((f0, c0), (f1, c1)):
+        if arr.size:
+            radii.extend(float(v) for v in np.linalg.norm(arr - cen, axis=1))
+    spread = float(np.sqrt(np.mean(np.square(radii)))) if radii else 0.0
     snr = separation / spread if spread > 0 else 0.0
 
     return ExperimentOutcome(
@@ -686,10 +745,18 @@ def _build_iqraw(req: QiskitRequest) -> ExperimentOutcome:
             "F1": [float(c1[0]), float(c1[1])],
             "separation": separation,
         },
+        groups=group_labels,
         extra={
             "p_readout": p_readout,
             "samples_per_state": samples,
-            "unit_note": "IQ 坐标为归一化量（|⟨σx⟩|, |⟨σy⟩|），非 volts。",
+            "separation_amp": sep_amp,
+            "readout_sigma": readout_sigma,
+            "readout_fidelity": (1.0 - n_flip / n_total) if n_total else None,
+            "cluster_spread": spread,
+            "unit_note": (
+                "IQ 坐标为归一化量（非 volts）；|0⟩ 簇在原点附近，|1⟩ 簇偏移 separation_amp；"
+                "SNR = 簇间距 / 簇内 RMS 半径。"
+            ),
         },
     )
 
@@ -1116,22 +1183,27 @@ def _build_xeb(req: QiskitRequest) -> ExperimentOutcome:
     但它既不随深度变化，`error_per_cycle` 也就不随注入的噪声变化 ——
     指标在物理上是空的。这里按深度分层测 F(d)，再对 log F(d) 做直线拟合。
 
-    注意 Hellinger/Bhattacharyya 保真度对小偏差是**二次**敏感的：
-    概率差 2.6% 只对应保真度差 0.2%。所以单看一条线路的 F 很难判断噪声，
-    必须靠深度的累积效应。
+    估计量用**线性 XEB**（见 `_linear_xeb_fidelity`），它对退极化噪声一阶敏感、
+    在单比特下精确满足 F(d)=α^d。Hellinger/Bhattacharyya 那种 (Σ√(pq))²
+    是二次敏感的：概率差 2.6% 只给 0.2% 的保真度差，F(d) 既不随深度单调衰减，
+    拟合出的 error_per_cycle 也会比注入的噪声小一个量级 —— 指标是空的。
     """
     cycles = req.pi("cycles", 8)
     seqs_per_cycle = req.pi("sequences", 12)
-    error_rate = req.pf("error_rate", 0.01)
+    error_rate = req.pf("error_rate", 0.001)
 
     nm = NoiseModel()
     if error_rate > 0:
         nm.add_all_qubit_quantum_error(depolarizing_error(error_rate, 1), _NOISY_GATES_1Q)
 
-    sim = AerSimulator(noise_model=nm) if error_rate > 0 else AerSimulator()
+    # 密度矩阵演化：**精确**概率，没有采样噪声。
+    # 好芯片上 F(d) 只比 1 低千分之几，shots=2000 的采样涨落（~1/√N）会把
+    # 深度衰减的趋势整个盖掉，拟合出来的 α 纯粹是噪声。
+    sim = AerSimulator(method="density_matrix", noise_model=nm)
 
     depth_fidelity: List[float] = []
     per_sequence: List[List[float]] = []
+    gates_per_cycle: List[float] = []
     counter = 0
 
     for depth in range(1, cycles + 1):
@@ -1139,9 +1211,15 @@ def _build_xeb(req: QiskitRequest) -> ExperimentOutcome:
         for _ in range(seqs_per_cycle):
             # 深度为 depth 的随机 Clifford 线路：每层一个随机 Clifford
             circ = QuantumCircuit(1)
+            n_gates = 0
             for layer in range(depth):
                 cliff = random_clifford(1, seed=int(req.seed + counter * 977 + layer))
-                circ.compose(cliff.to_circuit(), inplace=True)
+                # **不要对 Clifford 线路调 decompose()**：它会走转译器把整块
+                # Clifford 拆成单门，在 2.x 上可能长时间不返回。to_circuit()
+                # 直接给的就是 h/s/sdg/x/y/z 这些基本门的序列。
+                sub = cliff.to_circuit()
+                n_gates += len(sub.data)
+                circ.compose(sub, inplace=True)
             counter += 1
 
             # 随机测量基：先 rz 再 ry（**不含 measure**）
@@ -1153,20 +1231,21 @@ def _build_xeb(req: QiskitRequest) -> ExperimentOutcome:
             basis_rot.ry(phi, 0)
 
             # 理想分布：态矢量**不能带 measure**（Statevector 拒绝经典比特指令）
-            ideal_circ = circ.compose(basis_rot, inplace=False)
-            ideal_probs = Statevector.from_instruction(ideal_circ).probabilities_dict()
-            ideal_norm = {k: float(v) for k, v in ideal_probs.items()}
+            full = circ.compose(basis_rot, inplace=False)
+            ideal = np.asarray(Statevector.from_instruction(full).probabilities(), dtype=float)
 
-            # 实测分布：同一个旋转 + 测量
-            meas = QuantumCircuit(1, 1)
-            meas.measure(0, 0)
-            noisy_circ = circ.compose(basis_rot.compose(meas, inplace=False), inplace=False)
-            res = sim.run(noisy_circ, shots=req.shots, seed_simulator=req.seed + counter).result()
-            raw = dict(res.get_counts(0))
-            total = float(sum(raw.values())) or 1.0
-            empirical = {k: v / total for k, v in raw.items()}
+            # 带噪分布：同一个线路，密度矩阵 + save_probabilities 取精确概率
+            noisy_circ = full.copy()
+            noisy_circ.save_probabilities()
+            probs = sim.run(
+                noisy_circ, shots=1, seed_simulator=req.seed + counter
+            ).result().data()["probabilities"]
+            noisy = np.asarray(probs, dtype=float)
 
-            fids.append(_hellinger_fidelity(empirical, ideal_norm))
+            fid = _linear_xeb_fidelity(ideal, noisy)
+            if fid is not None:
+                fids.append(fid)
+                gates_per_cycle.append(n_gates / float(depth))
 
         per_sequence.append(fids)
         depth_fidelity.append(float(np.mean(fids)) if fids else 0.0)
@@ -1187,13 +1266,24 @@ def _build_xeb(req: QiskitRequest) -> ExperimentOutcome:
 
     alpha = min(max(alpha, 0.0), 1.0)
     error_per_cycle = 1.0 - alpha
-    gate_fidelity = depth_fidelity[-1] if depth_fidelity else 0.0
+
+    # 每周期平均门数：从**实际**随机 Clifford 统计，不写死 2 或 3。
+    k_bar = float(np.mean(gates_per_cycle)) if gates_per_cycle else 0.0
+    if error_per_cycle > 0.0 and k_bar > 0.0:
+        gate_error = 1.0 - (1.0 - error_per_cycle) ** (1.0 / k_bar)
+    else:
+        gate_error = 0.0
+    # 单比特退极化通道 ℰ(ρ)=(1-p)ρ+p·I/2 的平均门保真度是 1 - p/2。
+    # 早先版本把 gate_fidelity 取成"最后一层深度的保真度"（≈0.97），
+    # 那是整条线路的保真度，不是**单个门**的 —— 口径不对。
+    gate_fidelity = 1.0 - gate_error / 2.0
+    gate_fidelity = float(min(max(gate_fidelity, 0.0), 1.0))
 
     return ExperimentOutcome(
         x=list(range(1, cycles + 1)),
         y=depth_fidelity,
         xlabel="Circuit depth",
-        ylabel="Mean fidelity",
+        ylabel="XEB fidelity",
         metrics={"gate_fidelity": gate_fidelity, "error_per_cycle": error_per_cycle},
         extra={
             "cycles": cycles,
@@ -1201,8 +1291,15 @@ def _build_xeb(req: QiskitRequest) -> ExperimentOutcome:
             "error_rate": error_rate,
             "alpha_per_cycle": alpha,
             "amplitude": amplitude,
+            "gates_per_cycle": k_bar,
+            "gate_error_rate": gate_error,
             "per_sequence_fidelity": per_sequence,
-            "unit_note": "F(d)=A·α^d 拟合；error_per_cycle = 1-α（每层 Clifford 的错误率）。",
+            "estimator": "linear_xeb",
+            "unit_note": (
+                "线性 XEB：F=(Σpq−1/d)/(Σp²−1/d)，退极化噪声下 F(d)=α^d；"
+                "error_per_cycle = 1-α（每层 Clifford 的退极化率）；"
+                "gate_fidelity = 1 − p_gate/2，p_gate = 1−(1−error_per_cycle)^(1/k_bar)。"
+            ),
         },
     )
 
@@ -1258,12 +1355,21 @@ def _build_allxy(req: QiskitRequest) -> ExperimentOutcome:
     ]
     leakage = float(np.mean(leak_terms)) if leak_terms else 0.0
 
+    xs = list(range(len(labels)))
     return ExperimentOutcome(
-        x=list(range(len(labels))),
+        x=xs,
         y=measured,
         xlabel="Sequence",
         ylabel="<Z>",
         metrics={"average_fidelity": average_fidelity, "leakage": leakage},
+        # 序列名要作为 x 轴刻度一起下发，否则图上只有 0..11 的序号，
+        # 看不出哪个点对应哪条脉冲串（偏差 = 门误差这件事就不可读了）。
+        labels=list(labels),
+        # 实测 vs 理想两条一起画：AllXY 的判读就是"实测点离理想点多远"。
+        series=[
+            {"label": "measured", "x": list(xs), "y": list(measured)},
+            {"label": "ideal", "x": list(xs), "y": list(ideals)},
+        ],
         extra={
             "sequences": labels,
             "ideal": ideals,

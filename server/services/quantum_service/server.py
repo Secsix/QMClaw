@@ -681,18 +681,50 @@ class QuantumService(BaseService):
             fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 
             data_type = plot_data.get("type", "line")
+            labels = plot_data.get("labels") or []
+            series = plot_data.get("series") or []
+            groups = plot_data.get("groups") or []
 
             if data_type == "line":
                 x = plot_data.get("x", [])
                 y = plot_data.get("y", [])
-                if x and y:
+                if series:
+                    # 多曲线（如 s21_dis 的 |0⟩ / |1⟩ 两条腔曲线）
+                    for item in series:
+                        sx = item.get("x") or []
+                        sy = item.get("y") or []
+                        if not sx or not sy:
+                            continue
+                        ax.plot(sx, sy, '.-', markersize=3, label=str(item.get("label") or ""))
+                    ax.legend(loc="best", fontsize=9)
+                elif x and y:
                     ax.plot(x, y, 'b.-', markersize=3)
+
+                # 类别 x 轴（如 AllXY 的序列名）：x 仍是序号，用刻度标签显示名字
+                if labels and len(labels) == len(x):
+                    ax.set_xticks(list(range(len(labels))))
+                    ax.set_xticklabels([str(v) for v in labels], rotation=45, ha='right')
 
             elif data_type == "scatter":
                 x = plot_data.get("x", [])
                 y = plot_data.get("y", [])
                 if x and y:
-                    ax.scatter(x, y, alpha=0.5, s=10)
+                    if groups and len(groups) == len(x):
+                        # 分组散点（如 IQ 的 |0⟩ / |1⟩ 两簇）：按组分色 + 图例
+                        seen: list[str] = []
+                        for g in groups:
+                            g = str(g)
+                            if g not in seen:
+                                seen.append(g)
+                        palette = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2"]
+                        for idx, g in enumerate(seen):
+                            gx = [xi for xi, gi in zip(x, groups) if str(gi) == g]
+                            gy = [yi for yi, gi in zip(y, groups) if str(gi) == g]
+                            ax.scatter(gx, gy, alpha=0.6, s=14,
+                                       color=palette[idx % len(palette)], label=g)
+                        ax.legend(loc="best", fontsize=9)
+                    else:
+                        ax.scatter(x, y, alpha=0.5, s=10)
 
             elif data_type == "bar":
                 # 读出类实验（单发读出 / SWAP / 自定义线路）的结果分布
