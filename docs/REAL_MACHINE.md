@@ -69,9 +69,18 @@ $env:LABRADPORT = "7682"
 | 键 | 管什么 | env 覆盖 |
 |---|---|---|
 | `allow_execute` | `POST /execute`、agent 实验工具 | `QMCLAW_ALLOW_EXECUTE=1` |
-| `allow_set_params` | `POST /qubit/set_params` | `QMCLAW_ALLOW_SET_PARAMS=1` |
+| `allow_set_params` | `POST /qubit/set_params`、`POST /qubit/apply_dataset` | `QMCLAW_ALLOW_SET_PARAMS=1` |
 
 **默认全 `false`。** 服务端强制，不依赖 LLM 自觉。离线模拟不受闸门限制（不碰硬件）。
+
+**入库值就是 `false`**（`server/config/fallback_config.json` → `quantum_service.actuation` /
+`analysis_service.actuation`，2026-12-02 起与本文档一致）。要开只能由人显式做，二选一：
+
+- 临时开（不落盘）：设环境变量 `QMCLAW_ALLOW_EXECUTE=1` / `QMCLAW_ALLOW_SET_PARAMS=1` 再启服务；
+- 长期开（留痕）：改 `fallback_config.json` 的对应值并重启服务，同时在运行记录里写明是谁、何时、为什么开的。
+
+`/qubit/writer` 可查询服务端当前闸门状态。**闸门开着时，别人在真机上跑 QWF 的写操作不会被挡** ——
+所以「默认关」不是形式，是唯一的防线。`server/tests/test_actuation_gate.py` 把这个默认值钉住。
 
 ### 2.4 其它前置
 

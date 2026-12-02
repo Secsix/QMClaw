@@ -14,9 +14,10 @@
       "probe_ttl_s": 30,
       "qiskit_probe_ttl_s": 300
     },
+    "_actuation_doc": "写闸门默认关闭（AGENTS.md《真机写闸门》）。allow_execute 管 /execute 下发真机；allow_set_params 管 /qubit/params 与 /qubit/apply_dataset 改硬件参数。qiskit 本地模拟与离线回放不受这两个闸门约束。本机临时开启用环境变量 QMCLAW_ALLOW_EXECUTE=1 / QMCLAW_ALLOW_SET_PARAMS=1（须人工确认并记录）。",
     "actuation": {
-      "allow_execute": true,
-      "allow_set_params": true,
+      "allow_execute": false,
+      "allow_set_params": false,
       "require_task": false,
       "writer_mode": "shadow",
       "replay_auto_record": "off",
@@ -38,7 +39,7 @@
       "default_mode": "auto"
     },
     "actuation": {
-      "allow_execute": true,
+      "allow_execute": false,
       "allow_set_params": false
     },
     "retry": {

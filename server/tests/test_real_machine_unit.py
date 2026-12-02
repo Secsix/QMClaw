@@ -142,6 +142,16 @@ class TestWriteGate(unittest.TestCase):
         svc._fallback.is_connected = False
         svc._fallback.last_error = None
         svc._fallback_qubits = {}
+        # 单写者与后端策略：这两条执行路径（_handle_execute / get_health）会用到，
+        # 桩里不补上会 AttributeError 掩盖真正要测的闸门行为。
+        svc._writer = MagicMock()
+        svc._writer.observe.return_value = None
+        svc._writer.submit.return_value = {"status": "completed"}
+        svc._policy = MagicMock()
+        svc._policy.active.return_value = "lqcs"
+        svc._policy.peek_active.return_value = None
+        svc._job_cond = __import__("threading").Condition()
+        svc._job_queue = []
         return svc
 
     def test_execute_rejected_when_gate_closed(self):
@@ -162,7 +172,10 @@ class TestWriteGate(unittest.TestCase):
         ):
             result = svc._handle_execute({"code": "sq.t1('q1')"})
 
-        self.assertEqual(result["status"], "read_only")
+        # 规范状态是 blocked（read_only 是 legacyStatus）；错误码仍是 read_only
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["error_code"], "read_only")
+        self.assertEqual(result["legacyStatus"], "read_only")
         self.assertIn("hint", result)
         self.assertFalse(result["actuation_allowed"])
         self.assertFalse(called["sim"], "must not enter offline simulation branch")
@@ -176,7 +189,8 @@ class TestWriteGate(unittest.TestCase):
         ):
             result = svc._handle_qubit_set_params({"name": "q1", "params": {"f10": 5.0}})
 
-        self.assertEqual(result["status"], "read_only")
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["error_code"], "read_only")
         self.assertFalse(result["success"])
         self.assertIn("hint", result)
 
@@ -213,7 +227,10 @@ class TestWriteGate(unittest.TestCase):
         ):
             result = svc._handle_execute({"code": "sq.t1('q1')"})
 
-        self.assertEqual(result["status"], "stuck")
+        # 规范状态 degraded，错误码与 legacyStatus 才是 stuck
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["error_code"], "stuck")
+        self.assertEqual(result["legacyStatus"], "stuck")
 
     def test_health_exposes_data_source_and_gate(self):
         svc = self._make_service()
