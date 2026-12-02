@@ -301,6 +301,58 @@ def evaluate_single_qubit_fidelity(value: float, criteria: Optional[Dict[str, An
     return _result("single_qubit_fidelity", v, verdict, th, ok, nxt, criteria)
 
 
+def evaluate_s21_dip(value: Any, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """读出腔 S21 谷判据：谷够深（<= min_depth_db）且频偏不超（<= max_offset_from_fread_mhz）。
+
+    value 可以是标量（当作 depth_db），也可以是 dict：
+    ``{"depth_db":..., "offset_from_fread_mhz":...}``，或分析服务的原始键
+    ``{"amp_amp0_min":..., "fread_meas_amp0":..., "fread_ref":...}``（此时按 argmin 幅度当深度、
+    测量频率与参考频率之差当频偏）。阈值全部来自 lab_criteria.json，本模块不写死。
+    """
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "s21_dip")
+    th = d.get("thresholds") or {}
+    min_depth = float(th.get("min_depth_db", -20.0))
+    max_offset = float(th.get("max_offset_from_fread_mhz", 5.0))
+
+    def _f(v: Any) -> Optional[float]:
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    depth_db: Optional[float] = None
+    offset: Optional[float] = None
+    if isinstance(value, dict):
+        depth_db = _f(value.get("depth_db", value.get("depth", value.get("amp_amp0_min", value.get("amp_min")))))
+        offset = _f(value.get("offset_from_fread_mhz", value.get("offset_mhz", value.get("offset"))))
+        if offset is None and value.get("fread_ref") is not None:
+            measured = _f(value.get("fread_meas_amp0", value.get("fread_meas")))
+            ref = _f(value.get("fread_ref"))
+            if measured is not None and ref is not None:
+                offset = abs(measured - ref)
+    else:
+        depth_db = _f(value)
+
+    problems: List[str] = []
+    if depth_db is None:
+        problems.append("缺 dip 深度 depth_db")
+    elif depth_db > min_depth:
+        problems.append("dip 深度 %.2f dB 不够（需 <= %.2f dB）" % (depth_db, min_depth))
+    if offset is not None and offset > max_offset:
+        problems.append("读出腔频偏 %.2f MHz 超过 %.2f MHz" % (offset, max_offset))
+    ok = not problems
+    verdict = "good" if ok else "poor"
+    nxt = "" if ok else "S21 谷判据不达标：" + "；".join(problems)
+    return _result(
+        "s21_dip",
+        {"depth_db": depth_db, "offset_from_fread_mhz": offset},
+        verdict, th, ok, nxt, criteria,
+    )
+
+
 def evaluate_curve_points(
     metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
@@ -370,6 +422,8 @@ def evaluate(metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None)
         return evaluate_single_qubit_fidelity(value, criteria)
     if name in ("zpa_curve", "t1_by_zpa"):
         return evaluate_curve_points(name, value, criteria)
+    if name == "s21_dip":
+        return evaluate_s21_dip(value, criteria)
     raise KeyError("未知指标 %r；可用指标：%s" % (name, ", ".join(sorted((criteria.get("metrics") or {}).keys()))))
 
 

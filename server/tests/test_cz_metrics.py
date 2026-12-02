@@ -228,6 +228,57 @@ class TestLabCriteria(unittest.TestCase):
         self.assertEqual(bad["verdict"], "degraded")
 
 
+class TestS21DipEvaluation(unittest.TestCase):
+    """lab_criteria 有 s21_dip 阈值，evaluate 就必须有对应求值器（曾缺失导致 KeyError）。"""
+
+    def setUp(self):
+        self.criteria = load_criteria()
+
+    def test_dispatch_no_longer_raises(self):
+        out = metrics_mod.evaluate("s21_dip", -25.0, self.criteria)
+        self.assertEqual(out["metric"], "s21_dip")
+        self.assertTrue(out["ok"])
+
+    def test_deep_dip_and_small_offset_is_good(self):
+        out = metrics_mod.evaluate(
+            "s21_dip", {"depth_db": -25.0, "offset_from_fread_mhz": 1.5}, self.criteria
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["verdict"], "good")
+
+    def test_shallow_dip_is_poor(self):
+        th = self.criteria["metrics"]["s21_dip"]["thresholds"]
+        shallow = float(th["min_depth_db"]) + 1.0  # e.g. -19 dB > -20 dB
+        out = metrics_mod.evaluate("s21_dip", {"depth_db": shallow}, self.criteria)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["verdict"], "poor")
+        self.assertIn("dip 深度", out["next_step"])
+
+    def test_large_offset_is_poor(self):
+        th = self.criteria["metrics"]["s21_dip"]["thresholds"]
+        big = float(th["max_offset_from_fread_mhz"]) + 1.0
+        out = metrics_mod.evaluate(
+            "s21_dip", {"depth_db": -30.0, "offset_from_fread_mhz": big}, self.criteria
+        )
+        self.assertFalse(out["ok"])
+        self.assertIn("频偏", out["next_step"])
+
+    def test_analysis_service_raw_keys_are_understood(self):
+        # 分析服务 s21_dip() 产 amp_amp0_min / fread_meas_amp0 / fread_ref
+        out = metrics_mod.evaluate(
+            "s21_dip",
+            {"amp_amp0_min": -28.0, "fread_meas_amp0": 4350.5, "fread_ref": 4350.0},
+            self.criteria,
+        )
+        self.assertTrue(out["ok"])
+        self.assertAlmostEqual(out["value"]["offset_from_fread_mhz"], 0.5, places=6)
+
+    def test_missing_depth_is_poor_not_crash(self):
+        out = metrics_mod.evaluate("s21_dip", {}, self.criteria)
+        self.assertFalse(out["ok"])
+        self.assertIn("缺 dip 深度", out["next_step"])
+
+
 class TestFitZpaWorkingPoint(unittest.TestCase):
     """扫耦合器相位旋钮拟合 CZ 工作点（φ(u)=target+(δ−u)，解 u*=δ）。"""
 
