@@ -66,7 +66,7 @@ curl -s -X POST http://localhost:3002/api/quantum/qubit/state \
 {"evidence": "contrast", "verdict_not_in": ["unusable"]}  // 判据结论不在黑名单
 {"evidence": "t1_us", "ge": 20}                           // 数值比较（ge/le/gt/lt）
 {"metric": "xeb", "ok": true}                             // 按判据名（多键指标如 xeb 会自己拼）
-{"prerequisite": {"scope": "qubit", "state": ">=state_discriminated"}}
+{"prerequisite": "qubit>=state_discriminated"}   // 只接受字符串 '<scope>>=<state>'，不是对象
 ```
 
 组合用 `all_of` / `any_of` / `none_of`。状态按 `index` 取**最深的满足态**——所以判据放宽松会让状态一跳好几级。
@@ -87,15 +87,15 @@ curl -s -X POST http://localhost:3002/api/quantum/qubit/state \
 
 ```json
 {
-  "chip": "LQHL-20251103_LD_SQ",
-  "capabilities": { "tunable": true, "coupler": true, "drag_required": true },
+  "chip": { "name": "LQHL-20251103_LD_SQ", "qubits": 12 },
+  "capabilities": ["tunable", "coupler", "drag_required"],
   "scopes": { "tunable": { "enabled": false } },
   "edge_overrides": { "state_discriminated--self--drag": { "max_attempts": 5 } },
   "criteria_overrides": {}
 }
 ```
 
-`edge_overrides` 把某条边设成 `{"disabled": true}` 后，这条边从 `profile_machine()` 里消失，
+`edge_overrides` 把某条边设成 `{"enabled": false}` 后，这条边从 `profile_machine()` 里消失（只认 `enabled: false`，不是 `disabled: true`），
 Router 的 G0 就会自然拒绝该动作——**不需要在 Router 里加分支**。
 
 ## 五、三道闸门与 Router

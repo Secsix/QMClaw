@@ -37,7 +37,15 @@ import json
 import re
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+# 脚本模式（python server/tools/measurement_loop.py）时 sys.path[0] 是 tools/，
+# demo_control_console 里的 metrics_to_evidence 会延迟 import services.common.*，
+# 若不把 server/ 根补进 sys.path 就会 ModuleNotFoundError: No module named 'services'。
+_SERVER_ROOT = str(Path(__file__).resolve().parents[1])
+if _SERVER_ROOT not in sys.path:
+    sys.path.insert(0, _SERVER_ROOT)
 
 try:  # 作为脚本运行：python server/tools/measurement_loop.py
     from demo_control_console import (  # type: ignore

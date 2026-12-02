@@ -988,6 +988,7 @@ curl -s -X POST http://127.0.0.1:3004/health/report `
 | `_docs_paths_check.py` | 文档漂移：`docs/*.md` 与根 `*.md` 里的仓库路径必须存在；§4 本表必须与 `run_all_checks.py` 的 OFFLINE/ONLINE 列表一致（两个方向） | PASS=6 FAIL=0 |
 | `_skills_boundary_check.py` | 阶段 3（服务边界）：`skills/**/{SKILL,README}.md` 里不许出现厂商库 import、`qter.fitData` 这类调用、数据格式（hdf5/.pyd）、本机绝对路径、直连设备客户端；政策句（「由服务处理」「不要直连」）豁免 | PASS=20 FAIL=0 |
 | `_skills_endpoints_check.py` | 阶段 3（服务边界）：`skills/qmclaw-service-endpoints/SKILL.md` 必须与路由表一致（`gen_service_endpoints.py --check` 的 CI 包装，防手改/过期） | PASS=1 FAIL=0 |
+| `_layer_boundary_check.py` | 层边界（闭环收尾）：G3 白名单判定权唯一在驾驭层 `server/tools/measurement_loop.py`；全仓禁第二份 `allowlist_pick`/`auto_allowlist` 实现；机制层五个纯函数模块禁直连 HTTP / 禁写台账 | PASS=295 FAIL=0 |
 | `_repo_hygiene_check.py` | 仓库卫生：tracked 里没有临时/备份/日志/字节码产物、没有 >1 MiB 大文件、`docs/` 下没有私设计/计划/进度类文档、关键目录都有 README、仓库根 `.py` 只留白名单、`.gitignore` 关键规则齐全、tracked 文件里没有个人机器绝对路径、真机标识不出现在公共目录 | PASS=11 FAIL=0 |
 | `_syntax_check.py` | 全仓 Python 语法（`ast.parse` 全仓 `.py`，跳过 `vendor/`、`_local/` 与构建目录）—— 抓"从来没能 import"的角落文件 | 动态（当前 285）FAIL=0 |
 
@@ -1001,7 +1002,7 @@ python checks\_p3_check.py
 ### 一次跑完并落盘（推荐）
 
 ```powershell
-python checks\run_all_checks.py          # 23 套离线自检
+python checks\run_all_checks.py          # 24 套离线自检
 python checks\run_all_checks.py --e2e   # 再加 3 套在线自检（需服务在跑）
 python checks\run_all_checks.py --only _p3_check
 ```
