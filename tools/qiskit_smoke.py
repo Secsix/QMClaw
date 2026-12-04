@@ -51,6 +51,7 @@ DEFAULT_EXPERIMENTS = [
     "ramsey",
     "piamp",
     "xeb",
+    "swap",
     "single_shot",
     "spectroscopy",
     "pulsed_spec",

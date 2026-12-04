@@ -248,7 +248,7 @@ GitHub 上只保留**精简版**：可复用的代码、对外可用/运维类�
 
 # Compaction 压缩规则（自动压缩时生效）
 ## 摘要必须保留内容
-1. 项目架构：QMC Pro / QMC Claw微服务分层定义、各个微服务调用关系（Agent、Workflow、Quantum、Analysis、Image、QubitClient）
+1. 项目架构：QMClaw微服务分层定义、各个微服务调用关系（Agent、Workflow、Quantum、Analysis、Image、QubitClient）
 2. 关键技术决策：自动驾驶类比的规则引擎+大模型混合方案
 3. 未完成任务清单、当前开发阶段
 4. 核心代码接口定义、重要实验测控逻辑

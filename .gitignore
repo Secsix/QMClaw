@@ -454,6 +454,9 @@ Thumbs.db
 # 属于本机路径，不入库；技能本体在 skills/ 下
 /.dsh/
 
+# --- 一次性服务重启脚本：本机工具，不入库（2026-12-02）---
+/server/.restart_workflow.py
+
 # --- 单比特自动标定：整包出库到本机历史归档（2026-11-27）---
 # 流程脚本与现场数据只留在本机 _local/legacy/；口径已下沉到服务端
 # server/services/analysis_service/calibration_metrics.py，门限真源是

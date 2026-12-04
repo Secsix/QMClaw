@@ -45,6 +45,61 @@ def _log(msg: str):
     _safe_print(f"[workflow_service] {msg}")
 
 
+# ── 运行期后端探测（成本预估选耗时表用）────────────────────────────────────
+#
+# `_plan_ir` 只能按 IR 上**声明**的后端选耗时表：`.qwf` 里没写 backend 时按 lqcs
+# 那张"小时级"表算，`cz.dcz` 会算出 20622s —— Aer 上秒级的实验在**下发前**就被
+# Halt（"预计运行 20622s，超过语句 timeout=300s"）。
+#
+# 这里向 quantum_service 的 `GET /backends` 问一次"当前 active 后端"：
+# 真机在线 → active=lqcs → 行为一字不变；真机不在 → active=qiskit → 用模拟口径
+# 的耗时表。探测带 TTL 缓存（不每个请求都打一次 HTTP），**任何异常都吞掉**并
+# 退回原行为（lqcs 表），探测失败绝不挡住执行。
+_BACKEND_PROBE_TTL_S = 30.0       # 探测成功后的缓存时长
+_BACKEND_PROBE_FAIL_TTL_S = 5.0   # 探测失败（服务没起）后的重试间隔
+_backend_probe_lock = threading.Lock()
+_backend_probe_cache: Dict[str, Any] = {"url": "", "name": "", "at": 0.0, "ok": False}
+
+
+def _probe_active_backend(base_url: str, timeout: float = 1.5) -> str:
+    """问 quantum_service 当前 active 后端名；拿不到就返回 ""（绝不抛错）。
+
+    只用于**耗时预估选表**："qiskit" = 现在没有真机、跑的是模拟；
+    "lqcs" 与 "" 都按真机那张表算（保持原行为）。
+    """
+    url = f"{str(base_url or '').rstrip('/')}/backends"
+    if not url.startswith("http"):
+        return ""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read()
+        data = json.loads(raw.decode("utf-8", "replace") or "{}")
+        if not isinstance(data, dict):
+            return ""
+        return str(data.get("active") or "").strip().lower()
+    except Exception as exc:      # 探测失败不是错误：按原行为走
+        _log(f"[Workflow] backend probe failed ({url}): {exc}")
+        return ""
+
+
+def _active_backend_cached(base_url: str, timeout: float = 1.5) -> str:
+    """带 TTL 缓存的运行期后端探测（线程安全）。"""
+    now = time.time()
+    with _backend_probe_lock:
+        cached = _backend_probe_cache
+        ttl = _BACKEND_PROBE_TTL_S if cached.get("ok") else _BACKEND_PROBE_FAIL_TTL_S
+        if cached.get("url") == base_url and (now - float(cached.get("at") or 0.0)) < ttl:
+            return str(cached.get("name") or "")
+    name = _probe_active_backend(base_url, timeout=timeout)
+    with _backend_probe_lock:
+        _backend_probe_cache.update(
+            {"url": base_url, "name": name, "at": time.time(), "ok": bool(name)}
+        )
+    return name
+
+
 def _status_text(status: Any) -> str:
     """枚举/字符串统一成字符串。
 
@@ -1333,6 +1388,21 @@ class WorkflowService(BaseService):
             _log(f"[Workflow] estimate_points failed for {fn}: {exc}")
             return None
 
+    def _runtime_backend(self) -> str:
+        """IR 没声明后端时，运行期问一句"现在有没有真机"。
+
+        * 真机在线（active=lqcs）→ 返回 "lqcs"，耗时表与真机路径**一字不变**；
+        * 只有模拟（active=qiskit）→ 返回 "qiskit"，用模拟口径的耗时表，
+          免得 Aer 上秒级的实验被 lqcs 那张小时级表判成超时；
+        * 探测失败 / 服务没起 → 返回 ""，回退原来的 lqcs 表（不抛错）。
+
+        结果带 TTL 缓存（模块级），不会每个请求都打一次 HTTP。
+        """
+        try:
+            return _active_backend_cached(str(self._quantum_service_url))
+        except Exception:
+            return ""
+
     def _plan_ir(self, ir: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """编译期成本估算：每步扫多少点、跑多久、会不会自己改参数（执行器下发前闸门用）。
 
@@ -1343,6 +1413,10 @@ class WorkflowService(BaseService):
         实测口径表（``qiskit_channel.SimPlanAdapter``）。否则 lqcs 那张"小时级"
         耗时表会把 Aer 上秒级的实验全判成超时，执行器在下发前就 ``Halt``，
         整条流程一个节点都跑不到（2026-12-01 演示复现过）。
+
+        IR **没声明**后端时（``.qwf`` 的 ``meta{}`` 里通常没有 backend），
+        运行期问一句 quantum_service"现在有没有真机"（见 ``_runtime_backend``）：
+        只有模拟 → 按模拟口径表算；真机在线 → 仍按真机那张表算，行为不变。
         """
         try:
             from .dsl.plan import plan_ir
@@ -1355,6 +1429,8 @@ class WorkflowService(BaseService):
                 backend = str(meta.get("backend") or "").strip().lower()
         except Exception:
             backend = ""
+        if not backend:
+            backend = self._runtime_backend()
         if backend == "qiskit":
             try:
                 from .qiskit_channel import plan_adapter as _sim_plan_adapter

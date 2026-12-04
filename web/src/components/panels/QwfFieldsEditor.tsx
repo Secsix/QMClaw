@@ -25,14 +25,14 @@ import { NodeType, WorkflowNode } from '../../store/workflowStore';
 const NODE_TYPE_TO_OP: Partial<Record<NodeType, string>> = {
   experiment: 'measure',
   contrast: 'read',
-  analyze: 'analyze',
+  analyze: 'read',      // 融合：read{mode:fit}
   decision: 'decide',
   llm: 'ask',
   image_classification: 'classify',
   image_analysis: 'vlm',
   quality_gate: 'assert',
-  print: 'say',
-  notify: 'say',
+  print: 'notify',      // 融合：notify{channel:log}
+  notify: 'notify',     // 融合：notify{channel:notify}
   adjust_params: 'apply',
 };
 
@@ -45,12 +45,14 @@ const OP_EXTRA_FIELDS: Record<string, Array<[string, string, FieldKind, string[]
     ['reportDataset', 'reportDataset（结果数据集名）', 'text', []],
   ],
   read: [
+    ['mode', 'mode（contrast|fit）', 'text', ['contrast', 'fit']],
     ['kind', 'kind（读数种类）', 'text', []],
     ['datasetId', 'datasetId（数据集）', 'text', []],
     ['threshold', 'threshold（阈值）', 'number', []],
     ['qubit', 'qubit', 'text', []],
+    ['command', 'command（分析命令，fit 模式）', 'text', []],
   ],
-  analyze: [
+  analyze: [  // 兼容旧档别名
     ['datasetId', 'datasetId（数据集）', 'text', []],
     ['command', 'command（分析命令）', 'text', []],
   ],
@@ -60,7 +62,10 @@ const OP_EXTRA_FIELDS: Record<string, Array<[string, string, FieldKind, string[]
     ['tolerance', 'tolerance（容差）', 'number', []],
     ['failWorkflow', 'failWorkflow（失败是否中断）', 'bool', []],
   ],
-  say: [
+  notify: [
+    ['channel', 'channel（通道 log|notify）', 'text', ['log', 'notify']],
+  ],
+  say: [  // 兼容旧档别名
     ['channel', 'channel（通道）', 'text', []],
   ],
   apply: [
@@ -105,10 +110,11 @@ const COMMON_FIELDS: Array<[string, string, FieldKind, string[]]> = [
 /** 这些 config 键由上面的表单负责，这里不重复列 */
 const ALREADY_EDITED: Record<string, string[]> = {
   measure: ['fn', 'params', 'timeout', 'retries'],
-  read: [],
-  analyze: [],
+  read: [],          // 融合后 read{mode:contrast|fit} 覆盖旧 analyze
+  analyze: [],       // 兼容旧档别名
   assert: ['metric', 'threshold'],
-  say: ['message', 'template'],
+  notify: ['message', 'template'], // 融合后 say+notify → notify
+  say: ['message', 'template'],    // 兼容旧档别名
   apply: [],
   decide: [],
   ask: [],
