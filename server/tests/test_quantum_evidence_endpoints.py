@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +21,7 @@ SERVER_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVER_ROOT))
 
+from tests.tempdirs import TemporaryDirectory
 from services.common import runrecord  # noqa: E402
 from services.common.evidence_store import EvidenceStore  # noqa: E402
 from services.quantum_service.server import QuantumService  # noqa: E402
@@ -29,7 +29,7 @@ from services.quantum_service.server import QuantumService  # noqa: E402
 
 class EvidenceEndpointCase(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="qmclaw-evidence-ep-")
+        self._tmp = TemporaryDirectory(prefix="qmclaw-evidence-ep-")
         self.addCleanup(self._tmp.cleanup)
         self.path = os.path.join(self._tmp.name, "evidence.json")
         self.service = object.__new__(QuantumService)

@@ -1,0 +1,3473 @@
+/* ============================================================================
+ * /control 测控控制台 · 瑞士风（Swiss / IKB 克莱因蓝）
+ *
+ * 设计语言取自 guizang page skill 的瑞士风主题：
+ *   无衬线 · 网格点阵 · 单一锚点色（克莱因蓝）· 直角 · 卡片语言
+ *   （用色块与留白分隔，而不是线条堆叠）
+ *
+ * 作用域严格限定在 .qm-control-root 内：
+ *   - 令牌层把 --qm-* 重新定义成纸面（浅）/ 墨面（深）两套克莱因蓝配色
+ *   - 工作台（/）及其它页面继续用 src/theme/tokens.css 的原有主题
+ * ========================================================================== */
+
+/* ── 1. 令牌 ──────────────────────────────────────────────────────────────
+   浅色 = 纸面 IKB（#fafaf8 / #002FA7）
+   深色 = 墨面 IKB（#101010 / 提亮后的克莱因蓝，保证暗底可读） */
+
+html .qm-control-root {
+  --qm-bg: #fafaf8;
+  --qm-bg-2: #f1f0ea;
+  --qm-panel: #ffffff;
+  --qm-panel-2: #f4f3ee;
+  --qm-panel-3: #e8e7e0;
+  --qm-border: #e1e0d8;
+  --qm-border-strong: #b6b5ab;
+  --qm-text: #0a0a0a;
+  --qm-text-dim: #55554e;
+  --qm-text-mute: #8b8a80;
+  --qm-accent: #002fa7;
+  --qm-accent-soft: #e7eafa;
+  --qm-ok: #1a7f4b;
+  --qm-ok-soft: #e2f1e8;
+  --qm-warn: #8a6d00;
+  --qm-warn-soft: #f6efd5;
+  --qm-err: #c2410c;
+  --qm-err-soft: #fbe8dd;
+  --qm-shadow: 0 1px 2px rgba(10, 10, 10, 0.05);
+  --qm-grid: rgba(10, 10, 10, 0.11);
+  --qm-overlay: rgba(250, 250, 248, 0.86);
+
+  /* 排版角色：瑞士风靠字号层级与字距拉开结构 */
+  --qm-fs-display: 1.05rem;
+  --qm-fs-title: 0.92rem;
+  --qm-fs-body: 0.8rem;
+  --qm-fs-meta: 0.72rem;
+  --qm-fs-micro: 0.66rem;
+  --qm-track-kicker: 0.16em;
+
+  --qm-font: "Helvetica Neue", Helvetica, Inter, "Segoe UI", Roboto, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --qm-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, "Courier New", monospace;
+}
+
+html[data-qm-theme="dark"] .qm-control-root {
+  --qm-bg: #101010;
+  --qm-bg-2: #161615;
+  --qm-panel: #1a1a19;
+  --qm-panel-2: #222220;
+  --qm-panel-3: #2e2e2b;
+  --qm-border: #2c2c29;
+  --qm-border-strong: #4a4a45;
+  --qm-text: #ecebe4;
+  --qm-text-dim: #a3a29a;
+  --qm-text-mute: #74736b;
+  --qm-accent: #6b86ff;
+  --qm-accent-soft: rgba(107, 134, 255, 0.16);
+  --qm-ok: #45b57c;
+  --qm-ok-soft: rgba(69, 181, 124, 0.15);
+  --qm-warn: #d3a53c;
+  --qm-warn-soft: rgba(211, 165, 60, 0.16);
+  --qm-err: #e86a3c;
+  --qm-err-soft: rgba(232, 106, 60, 0.16);
+  --qm-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --qm-grid: rgba(236, 235, 228, 0.1);
+  --qm-overlay: rgba(16, 16, 16, 0.86);
+}
+
+html[data-qm-theme="light"] .qm-control-root {
+  --qm-bg: #fafaf8;
+  --qm-bg-2: #f1f0ea;
+  --qm-panel: #ffffff;
+  --qm-panel-2: #f4f3ee;
+  --qm-panel-3: #e8e7e0;
+  --qm-border: #e1e0d8;
+  --qm-border-strong: #b6b5ab;
+  --qm-text: #0a0a0a;
+  --qm-text-dim: #55554e;
+  --qm-text-mute: #8b8a80;
+  --qm-accent: #002fa7;
+  --qm-accent-soft: #e7eafa;
+  --qm-ok: #1a7f4b;
+  --qm-ok-soft: #e2f1e8;
+  --qm-warn: #8a6d00;
+  --qm-warn-soft: #f6efd5;
+  --qm-err: #c2410c;
+  --qm-err-soft: #fbe8dd;
+  --qm-shadow: 0 1px 2px rgba(10, 10, 10, 0.05);
+  --qm-grid: rgba(10, 10, 10, 0.11);
+  --qm-overlay: rgba(250, 250, 248, 0.86);
+}
+
+/* ── 2. 页面骨架 ───────────────────────────────────────────────────────── */
+
+.qm-control-root {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--qm-bg);
+  color: var(--qm-text);
+  font-family: var(--qm-font);
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 瑞士风的点阵网格：让大片留白有坐标感 */
+.qm-control-root .qm-control-main {
+  flex: 1;
+  overflow: auto;
+  padding: 0.9rem 1.1rem 2rem;
+  background-image: radial-gradient(var(--qm-grid) 1px, transparent 1px);
+  background-size: 22px 22px;
+  background-position: -1px -1px;
+}
+
+/* ── 3. 顶栏 ───────────────────────────────────────────────────────────── */
+
+.qm-control-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 1.1rem;
+  background: var(--qm-panel);
+  border-top: 3px solid var(--qm-accent);
+  border-bottom: 1px solid var(--qm-border);
+}
+
+.qm-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+/* 方块标记：瑞士风最常见的品牌落点（现在放图标本身，底色让给图形） */
+.qm-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 2.3rem;
+  height: 2.3rem;
+  flex-shrink: 0;
+  color: var(--qm-text);
+}
+
+.qm-brand-text {
+  min-width: 0;
+}
+
+/* 小标签：字母间距拉开，作为「标题之上的一层」 */
+.qm-kicker {
+  display: block;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: var(--qm-track-kicker);
+  text-transform: uppercase;
+  color: var(--qm-text-mute);
+  line-height: 1.3;
+}
+
+.qm-brand-title {
+  margin: 0;
+  font-size: var(--qm-fs-display);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--qm-text);
+  white-space: nowrap;
+}
+
+.qm-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.qm-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+/* 状态药丸：方点 + 大写标签 */
+.qm-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.16rem 0.5rem 0.16rem 0.42rem;
+  border: 1px solid currentColor;
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.qm-status-dot {
+  width: 0.42rem;
+  height: 0.42rem;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.qm-status-pill[data-state="running"] .qm-status-dot {
+  animation: qm-status-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes qm-status-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.qm-meta-text {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  font-family: var(--qm-mono);
+  white-space: nowrap;
+}
+
+/* 降级提示：可点开看原因的标签 */
+.qm-degrade-chip {
+  font-size: var(--qm-fs-micro);
+  letter-spacing: 0.06em;
+  color: var(--qm-warn);
+  border: 1px solid var(--qm-warn);
+  background: var(--qm-warn-soft);
+  padding: 0.1rem 0.35rem;
+  cursor: help;
+  white-space: nowrap;
+}
+
+/* ── 4. 控件（直角、细边、无圆角） ────────────────────────────────────── */
+
+.qm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--qm-border-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--qm-text);
+  font-family: inherit;
+  font-size: var(--qm-fs-meta);
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease,
+    background 120ms ease;
+}
+
+.qm-btn:hover {
+  border-color: var(--qm-accent);
+  color: var(--qm-accent);
+}
+
+.qm-btn[data-active="true"] {
+  background: var(--qm-accent);
+  border-color: var(--qm-accent);
+  color: #fff;
+}
+
+.qm-btn[data-variant="danger"]:hover {
+  border-color: var(--qm-err);
+  color: var(--qm-err);
+}
+
+/* 顶栏「教程」入口：完全复用 .qm-btn 形态，只补一条不换行，避免窄屏折成两行 */
+.qm-btn[data-testid="qm-lesson-link"] {
+  white-space: nowrap;
+}
+
+.qm-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.qm-field-label {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: var(--qm-track-kicker);
+  text-transform: uppercase;
+  color: var(--qm-text-mute);
+}
+
+/* 复选框字段（演练前重置）：与下拉/输入同一排，不抢视觉 */
+.qm-field-check {
+  cursor: pointer;
+}
+
+.qm-checkbox {
+  appearance: none;
+  width: 0.85rem;
+  height: 0.85rem;
+  margin: 0;
+  border: 1px solid var(--qm-border-strong);
+  border-radius: 0;
+  background-color: var(--qm-panel);
+  cursor: pointer;
+}
+
+.qm-checkbox:checked {
+  background-color: var(--qm-accent);
+  border-color: var(--qm-accent);
+}
+
+.qm-select {
+  appearance: none;
+  border: 1px solid var(--qm-border-strong);
+  border-radius: 0;
+  background-color: var(--qm-panel);
+  color: var(--qm-text);
+  font-family: inherit;
+  font-size: var(--qm-fs-meta);
+  padding: 0.26rem 1.35rem 0.26rem 0.45rem;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 0.85rem) calc(50% + 1px),
+    calc(100% - 0.6rem) calc(50% + 1px);
+  background-size:
+    5px 5px,
+    5px 5px;
+  background-repeat: no-repeat;
+}
+
+.qm-select:hover {
+  border-color: var(--qm-accent);
+}
+
+/* ── 5. 布局工具条（编辑开关已上移顶栏；这里只留编辑提示，不再占一整行） ── */
+
+.qm-layout-wrap {
+  position: relative;
+}
+
+.qm-layout-fab-panel {
+  position: relative;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-width: min(26rem, 92vw);
+  margin: 0 0 0.6rem auto;
+  padding: 0.55rem 0.7rem;
+  background: var(--qm-panel);
+  border: 1px solid var(--qm-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.qm-layout-fab-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.qm-layout-hint {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-layout-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+/* ── 6. 卡片（瑞士风卡片语言：色块 + 细边 + 直角） ────────────────────── */
+
+.qm-card-frame {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.8rem 0.9rem 0.9rem;
+  background: var(--qm-panel);
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+
+/* 卡片头部：编号 + 标题 + 说明，一行基准线对齐，下方一条细线分隔 */
+.qm-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--qm-border);
+}
+
+.qm-card-index {
+  font-family: var(--qm-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--qm-accent);
+}
+
+/* 卡片图标：与编号并排，accent 部分自己带克莱因蓝 */
+.qm-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--qm-text);
+}
+
+.qm-card-icon svg,
+.qm-empty-icon svg {
+  display: block;
+}
+
+/* 空状态里的图标：压低对比，不抢文案 */
+.qm-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--qm-text-mute);
+}
+
+/* 小标签压着标题：两层信息摞成一列 */
+.qm-card-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 0;
+}
+
+.qm-card-title {
+  margin: 0;
+  font-size: var(--qm-fs-title);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--qm-text);
+}
+
+.qm-card-sub {
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-mute);
+}
+
+.qm-card-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* 状态图切换器：图有哪几张由后端 scopes 决定（qubit / pair / pulse / tunable），
+   这里只负责"切到哪一张"，不决定"有没有"。
+   一排小按钮在窄卡片里会挤，所以允许换行。 */
+.qm-scope-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  max-width: 100%;
+}
+
+.qm-scope-switch .qm-btn {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.qm-card-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+/* ── 7. 空状态 / 降级提示 ─────────────────────────────────────────────── */
+
+.qm-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.3rem;
+  flex: 1;
+  min-height: 5.5rem;
+  padding: 1rem;
+  background: var(--qm-panel-2);
+  border: 1px solid var(--qm-border);
+  border-left: 3px solid var(--qm-border-strong);
+  color: var(--qm-text-dim);
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-empty--error {
+  border-left-color: var(--qm-err);
+  color: var(--qm-err);
+}
+
+.qm-empty--accent {
+  border-left-color: var(--qm-accent);
+}
+
+/* ── 8. 作业卡（实验动态面板） ─────────────────────────────────────────── */
+
+.qm-job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.6rem 0.7rem;
+  background: var(--qm-panel-2);
+  border: 1px solid var(--qm-border);
+  border-left: 3px solid var(--qm-accent);
+}
+
+.qm-job-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qm-job-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--qm-accent);
+}
+
+.qm-job-meta {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+
+.qm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.02rem 0.3rem;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  font-family: var(--qm-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* ── 8b. 实验动态面板内部 ──────────────────────────────────────────────── */
+
+.qm-live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.6rem;
+}
+
+.qm-span-all {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* 节点图铺排：图在上、说明在下，像样张一样对齐 */
+.qm-plot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 0.55rem;
+}
+
+.qm-plot-grid[data-single="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.qm-plot-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+  padding: 0.35rem;
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  background: var(--qm-bg-2);
+  cursor: zoom-in;
+  min-width: 0;
+  text-align: left;
+  font-family: inherit;
+}
+
+.qm-plot-cell:hover {
+  border-color: var(--qm-accent);
+}
+
+.qm-plot-img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+}
+
+.qm-plot-cap {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 日志输出 */
+.qm-pre {
+  margin: 0;
+  max-height: 110px;
+  overflow: auto;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+  background: var(--qm-bg-2);
+  border-left: 2px solid var(--qm-border-strong);
+  border-radius: 0;
+  padding: 0.4rem 0.5rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.qm-err-box {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+  background: var(--qm-err-soft);
+  border-left: 2px solid var(--qm-err);
+  padding: 0.3rem 0.45rem;
+}
+
+.qm-shot {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--qm-border);
+  background: #fff;
+}
+
+/* 近期作业列表：高度随条数自适应，超出上限才内部滚动 */
+.qm-job-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  /* 不被 flex 压缩：按内容撑高 */
+  flex: 0 0 auto;
+  max-height: min(46vh, 520px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.qm-job-row {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+
+.qm-job-id {
+  font-family: var(--qm-mono);
+  color: var(--qm-text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-job-time {
+  margin-left: auto;
+  font-family: var(--qm-mono);
+  white-space: nowrap;
+}
+
+/* 状态徽章的四种语气 */
+.qm-badge[data-tone="run"] {
+  color: var(--qm-accent);
+}
+
+.qm-badge[data-tone="fail"] {
+  color: var(--qm-err);
+}
+
+.qm-badge[data-tone="ok"] {
+  color: var(--qm-ok);
+}
+
+.qm-badge[data-tone="idle"] {
+  color: var(--qm-text-mute);
+}
+
+/* 图放大层：全屏暗底 + 顶部一条信息栏 */
+.qm-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(6, 6, 6, 0.88);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 1rem;
+}
+
+.qm-zoom-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  color: #ecebe4;
+  font-size: var(--qm-fs-body);
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+
+.qm-zoom-sub {
+  opacity: 0.75;
+}
+
+.qm-zoom-path {
+  opacity: 0.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+.qm-zoom-close {
+  margin-left: auto;
+  background: transparent;
+  color: #ecebe4;
+  border: 1px solid rgba(236, 235, 228, 0.4);
+  border-radius: 0;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-zoom-close:hover {
+  border-color: #fff;
+}
+
+.qm-zoom-img {
+  /* 全屏铺满视口，等比 contain，不裁切 */
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  background: #fff;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* ── 9. 运行记录行 ─────────────────────────────────────────────────────── */
+
+.qm-run-row {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr) auto auto;
+  gap: 0.7rem;
+  align-items: baseline;
+  padding: 0.45rem 0.15rem;
+  border-bottom: 1px solid var(--qm-border);
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-run-row:last-child {
+  border-bottom: none;
+}
+
+.qm-run-status {
+  font-family: var(--qm-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-run-name {
+  color: var(--qm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-run-count,
+.qm-run-meta,
+.qm-run-time {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+
+.qm-run-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 状态列：色块化的一格，扫一眼就能分出运行中 / 失败 / 结束 */
+.qm-run-status[data-tone="run"] {
+  color: var(--qm-accent);
+}
+
+.qm-run-status[data-tone="fail"] {
+  color: var(--qm-err);
+}
+
+.qm-run-status[data-tone="ok"] {
+  color: var(--qm-ok);
+}
+
+/* 卡内的一行空状态：没有虚线框，用小字加一条左侧标 */
+.qm-empty-inline {
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-mute);
+  padding: 0.3rem 0.15rem;
+}
+
+/* 等宽小注（耗时、编号等） */
+.qm-mono-note {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+
+/* ── 10. 图表 / 画布内部微调 ──────────────────────────────────────────── */
+
+/* 瑞士风没有圆角：这一页所有元素（含各面板里的 inline borderRadius）一律压成直角 */
+.qm-control-root * {
+  border-radius: 0 !important;
+}
+
+.qm-flow-canvas {
+  position: relative;
+  background: var(--qm-panel);
+  border: 1px solid var(--qm-border);
+  overflow: hidden;
+}
+
+.qm-flow-node {
+  min-width: 150px;
+  max-width: 220px;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--qm-border);
+  color: var(--qm-text);
+  font-size: var(--qm-fs-meta);
+  line-height: 1.35;
+}
+
+.qm-flow-node-title {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.qm-flow-node-meta {
+  font-size: var(--qm-fs-micro);
+  margin-top: 0.15rem;
+}
+
+/* 回退绘制提示：右上角一枚小标签 */
+.qm-fallback-chip {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  z-index: 5;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--qm-warn);
+  background: var(--qm-warn-soft);
+  color: var(--qm-warn);
+  font-size: 0.65rem;
+  pointer-events: none;
+}
+
+.qm-card-body img {
+  background: #fff;
+}
+
+.qm-card-body pre {
+  background: var(--qm-bg-2);
+  border-left: 2px solid var(--qm-border-strong);
+  border-radius: 0;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+
+.qm-card-body .react-flow__attribution {
+  background: transparent;
+  color: var(--qm-text-mute);
+  font-size: 0.6rem;
+}
+
+/* 主题切换按钮是共享组件（inline style），这里把它拉进瑞士风的直角语言 */
+.qm-control-root button[data-qm-theme-toggle="true"] {
+  border-radius: 0 !important;
+  border-color: var(--qm-border-strong) !important;
+  background: transparent !important;
+  padding: 0.3rem 0.5rem !important;
+}
+
+.qm-control-root button[data-qm-theme-toggle="true"]:hover {
+  border-color: var(--qm-accent) !important;
+  color: var(--qm-accent) !important;
+}
+
+/* ── 11. 滚动条 ───────────────────────────────────────────────────────── */
+
+.qm-control-root ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+.qm-control-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.qm-control-root ::-webkit-scrollbar-thumb {
+  background: var(--qm-border-strong);
+  border-radius: 0;
+}
+
+.qm-control-root ::-webkit-scrollbar-thumb:hover {
+  background: var(--qm-text-mute);
+}
+
+/* ── 12. 窄屏 ─────────────────────────────────────────────────────────── */
+
+@media (max-width: 720px) {
+  .qm-control-header {
+    gap: 0.6rem;
+    padding: 0.55rem 0.7rem;
+  }
+
+  .qm-header-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .qm-control-root .qm-control-main {
+    padding: 0.7rem 0.6rem 1.5rem;
+  }
+
+  .qm-run-row {
+    grid-template-columns: 4.2rem minmax(0, 1fr) auto;
+  }
+
+  .qm-run-count {
+    display: none;
+  }
+}
+
+/* ── 13. 双比特 CZ 状态图 + 演示进度 ─────────────────────────────────── */
+
+/* pair 图复用单比特的 SVG（QubitStateGraph），这里只放宽的元信息条：
+   两比特前置条件（各比特到没到 amp_calibrated）+ 下一步动作。 */
+.qm-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.qm-pair-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+}
+
+.qm-pair-meta-row {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 0.5rem;
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-pair-meta-row dt {
+  color: var(--qm-text-mute);
+}
+
+.qm-pair-meta-row dd {
+  margin: 0;
+  color: var(--qm-text-dim);
+}
+
+.qm-pair-ok {
+  color: var(--qm-ok);
+}
+
+.qm-pair-warn {
+  color: var(--qm-warn);
+}
+
+.qm-pair-error {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  border-left: 2px solid var(--qm-err);
+  background: var(--qm-err-soft);
+  color: var(--qm-err);
+  font-size: var(--qm-fs-meta);
+}
+
+/* 演示进度：把 17 个阶段和证据来源摊开给观众看。 */
+.qm-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--qm-border);
+}
+
+.qm-demo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-dim);
+}
+
+.qm-demo-status {
+  font-weight: 600;
+  color: var(--qm-text);
+}
+
+.qm-demo-status[data-status="running"] {
+  color: var(--qm-accent);
+}
+
+.qm-demo-status[data-status="completed"] {
+  color: var(--qm-ok);
+}
+
+.qm-demo-status[data-status="completed_with_errors"],
+.qm-demo-status[data-status="failed"] {
+  color: var(--qm-err);
+}
+
+.qm-demo-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 阶段行用 flex-wrap：一行里可能同时有状态/来源/降级/缺证据/节点摘要/
+   指标/图像数/工作流 id，固定列会把后面几项挤到看不见。 */
+.qm-demo-stage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.35rem;
+  border-bottom: 1px solid var(--qm-border);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+
+.qm-demo-stage-idx {
+  min-width: 1.6rem;
+  font-family: var(--qm-mono);
+}
+
+.qm-demo-stage-title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qm-text);
+}
+
+.qm-demo-stage-status {
+  min-width: 3.2rem;
+}
+
+/* 可点击聚焦：整行点一下把流程图切到这一段 */
+.qm-demo-stage[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.qm-demo-stage[data-clickable="true"]:hover {
+  background: var(--qm-panel-2);
+}
+
+.qm-demo-stage[data-selected="true"] {
+  background: var(--qm-accent-soft);
+  box-shadow: inset 2px 0 0 var(--qm-accent);
+}
+
+/* 节点执行摘要：这一段实际跑了哪些节点（experiment×2／contrast×2／…） */
+.qm-demo-stage-nodes,
+.qm-demo-stage-metrics,
+.qm-demo-stage-plots,
+.qm-demo-stage-wf {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-demo-stage-metrics {
+  border-color: var(--qm-accent);
+  color: var(--qm-accent);
+}
+
+.qm-demo-stage-plots {
+  border-color: var(--qm-ok);
+  color: var(--qm-ok);
+}
+
+.qm-demo-stage-wf {
+  color: var(--qm-text-dim);
+}
+
+/* 运行失败原因：只写"运行未走完"查不出问题，把基线 error 原文摊在阶段行上 */
+.qm-demo-stage-error {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-err);
+  background: var(--qm-err-soft);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+  max-width: 34rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 卡片头右侧的"取消聚焦"按钮：长得像文字，行为是按钮 */
+.qm-link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--qm-accent);
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.qm-link-btn:hover {
+  color: var(--qm-text);
+}
+
+.qm-demo-stage[data-status="running"] {
+  color: var(--qm-accent);
+}
+
+.qm-demo-stage[data-status="failed"] {
+  color: var(--qm-err);
+}
+
+/* 阶段缩略图已移除：实验图像统一由「实验动态」卡的演示阶段图区块渲染 */
+
+.qm-demo-stage-src {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-stage-src[data-src="sim"] {
+  border-color: var(--qm-warn);
+  color: var(--qm-warn);
+}
+
+.qm-demo-stage-src[data-src="script"] {
+  border-color: var(--qm-border-strong);
+}
+
+/* 降级徽标：本阶段缺证据键 / 指标没出来 */
+.qm-demo-degraded {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-warn);
+  color: var(--qm-warn);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+/* 缺失证据键：缺就是缺，不补值 */
+.qm-demo-missing {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--qm-err);
+  color: var(--qm-err);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+/* dryRun 合成指标注脚：只作流程图/运行记录，不是状态机证据 */
+.qm-demo-workflow-note {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+/* 本阶段跑完后的状态快照（状态图一步步走的痕迹） */
+.qm-demo-state-after {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-accent);
+}
+
+.qm-demo-final {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: var(--qm-fs-micro);
+}
+
+.qm-demo-final-chip {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+  font-family: var(--qm-mono);
+  color: var(--qm-text-mute);
+}
+
+.qm-demo-final-chip[data-ok="true"] {
+  border-color: var(--qm-ok);
+  color: var(--qm-ok);
+}
+
+/* ── 11. 测控操作台（lqcsStack 卡）─────────────────────────────────────── */
+
+.qm-stack-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-height: 0;
+  flex: 1;
+}
+
+/* 上半区三列：栈组件 / LO 微波源 / Registry */
+.qm-stack-top {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.qm-stack-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  border: 1px solid var(--qm-border);
+  padding: 0.45rem 0.55rem;
+  background: var(--qm-panel-2);
+}
+
+.qm-stack-col-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text);
+  letter-spacing: 0.03em;
+}
+
+.qm-stack-col-act {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.qm-stack-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+}
+
+/* 组件/通道/registry 行：点 + 名 + 状态 + 动作 */
+.qm-stack-row {
+  display: grid;
+  grid-template-columns: 0.6rem minmax(0, 1fr) auto auto;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0.3rem 0.1rem;
+  border-bottom: 1px solid var(--qm-border);
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-stack-row:last-child {
+  border-bottom: none;
+}
+
+.qm-stack-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-text-mute);
+}
+
+.qm-stack-dot[data-alive="true"] {
+  background: var(--qm-ok);
+  border-color: var(--qm-ok);
+}
+
+.qm-stack-name {
+  color: var(--qm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qm-stack-state {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+
+.qm-stack-act {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+/* 下半区：历史实验浏览器 */
+.qm-stack-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-height: 8rem;
+  flex: 1;
+  border: 1px solid var(--qm-border);
+  padding: 0.45rem 0.55rem;
+  background: var(--qm-panel-2);
+}
+
+.qm-stack-history-body {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.6rem;
+  min-height: 0;
+  flex: 1;
+}
+
+.qm-stack-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-height: 0;
+}
+
+.qm-stack-history-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-height: 0;
+  overflow: auto;
+  border-left: 1px solid var(--qm-border);
+  padding-left: 0.6rem;
+}
+
+.qm-stack-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.qm-stack-select,
+.qm-stack-filter {
+  border: 1px solid var(--qm-border);
+  background: transparent;
+  color: var(--qm-text);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  padding: 0.15rem 0.3rem;
+}
+
+.qm-stack-filter {
+  width: 100%;
+}
+
+.qm-stack-ds-list {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  min-height: 4rem;
+  flex: 1;
+}
+
+.qm-stack-ds-row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: 0.45rem;
+  align-items: baseline;
+  padding: 0.25rem 0.15rem;
+  border-bottom: 1px solid var(--qm-border);
+  cursor: pointer;
+  font-size: var(--qm-fs-meta);
+}
+
+.qm-stack-ds-row:last-child {
+  border-bottom: none;
+}
+
+.qm-stack-ds-row[data-selected="true"] {
+  background: var(--qm-panel-2);
+  outline: 1px solid var(--qm-accent);
+}
+
+.qm-stack-ds-kind {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qm-stack-ds-name {
+  color: var(--qm-text-mute);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 列结构 chips：列名 + [min, max] 统计 */
+.qm-stack-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.qm-stack-col-chip {
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--qm-border);
+  background: transparent;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text);
+}
+
+.qm-stack-col-chip em {
+  font-style: normal;
+  color: var(--qm-text-mute);
+  margin-left: 0.3rem;
+}
+
+/* 数据预览表：等宽微字号，横向滚动 */
+.qm-stack-preview {
+  overflow: auto;
+  min-height: 0;
+}
+
+.qm-stack-preview table {
+  border-collapse: collapse;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+.qm-stack-preview th,
+.qm-stack-preview td {
+  border: 1px solid var(--qm-border);
+  padding: 0.15rem 0.35rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.qm-stack-preview th {
+  color: var(--qm-text);
+  background: var(--qm-panel-2);
+}
+
+/* 文字按钮（刷新等） */
+.qm-link-btn {
+  color: var(--qm-accent);
+  cursor: pointer;
+}
+
+/* ── 微服务管理卡（serviceManager）────────────────────────────────────────── */
+.qm-svc-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+
+.qm-svc-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qm-svc-summary {
+  color: var(--qm-text);
+  margin-right: auto;
+}
+.qm-svc-summary b {
+  color: var(--qm-accent);
+  font-weight: 600;
+}
+
+.qm-svc-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+.qm-svc-dot--ok {
+  background: #3fb950;
+  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.16);
+}
+.qm-svc-dot--bad {
+  background: #f85149;
+  box-shadow: 0 0 0 2px rgba(248, 81, 73, 0.16);
+}
+.qm-svc-dot--idle {
+  background: var(--qm-text-mute);
+  opacity: 0.55;
+}
+
+.qm-svc-error {
+  color: #f85149;
+  border: 1px solid rgba(248, 81, 73, 0.35);
+  padding: 0.25rem 0.5rem;
+}
+
+.qm-svc-notice {
+  color: var(--qm-text-dim);
+  border: 1px solid var(--qm-border);
+  background: var(--qm-bg-soft, var(--qm-panel));
+  padding: 0.25rem 0.5rem;
+  font-size: 0.78rem;
+}
+
+.qm-svc-grid {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--qm-border);
+}
+
+.qm-svc-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.22rem 0.45rem;
+  border-bottom: 1px solid var(--qm-border);
+  min-height: 1.7rem;
+}
+.qm-svc-row:last-child {
+  border-bottom: none;
+}
+
+.qm-svc-name {
+  color: var(--qm-text);
+  min-width: 5.5rem;
+  /* 吸收剩余空间：折叠态行内空白由 name 撑开，右边不再出现大片留白；
+     展开详情时 name 仍占余量、proc/按钮保持右对齐，列不会错位。 */
+  flex: 1 1 auto;
+}
+.qm-svc-port {
+  color: var(--qm-text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-svc-proc {
+  color: var(--qm-text-mute);
+}
+.qm-svc-acts {
+  display: flex;
+  gap: 0.25rem;
+}
+.qm-svc-manual {
+  color: var(--qm-text-mute);
+  font-style: italic;
+}
+
+.qm-svc-foot {
+  color: var(--qm-text-mute);
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* ── 全流程调控卡（真机单比特序列 + 三图联动）──────────────────────────── */
+.qm-tuneup-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  height: 100%;
+  font-family: var(--qm-font);
+  color: var(--qm-text);
+}
+.qm-tuneup-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.qm-tuneup-bar .qm-btn {
+  min-width: 9.5rem;
+}
+.qm-field-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+.qm-field-label {
+  color: var(--qm-text-dim);
+  font-size: var(--qm-fs-body);
+}
+.qm-checkbox {
+  accent-color: var(--qm-accent);
+}
+.qm-tuneup-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  min-height: 0;
+}
+.qm-tuneup-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel);
+  padding: 0.55rem;
+}
+.qm-tuneup-pane .qm-kicker {
+  flex: none;
+}
+.qm-tuneup-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.qm-tuneup-stage {
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel);
+}
+.qm-tuneup-stage-head {
+  display: grid;
+  grid-template-columns: 1.4rem 0.55rem minmax(6rem, 1fr) auto minmax(0, 1.6fr) 0.9rem;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--qm-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.qm-tuneup-stage-head:hover {
+  background: var(--qm-accent-soft);
+}
+.qm-tuneup-idx,
+.qm-tuneup-fn,
+.qm-tuneup-metric {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-tuneup-title {
+  font-size: var(--qm-fs-body);
+  font-weight: 600;
+}
+.qm-tuneup-status {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 0;
+  background: var(--qm-border-strong);
+}
+.qm-tuneup-status[data-tone="run"] {
+  background: var(--qm-accent);
+  animation: qm-pulse 1.1s ease-in-out infinite;
+}
+.qm-tuneup-status[data-tone="ok"] {
+  background: var(--qm-ok);
+}
+.qm-tuneup-status[data-tone="fail"] {
+  background: var(--qm-err);
+}
+.qm-tuneup-chevron {
+  color: var(--qm-text-mute);
+}
+.qm-tuneup-stage-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem 0.7rem 0.75rem;
+  border-top: 1px solid var(--qm-border);
+  background: var(--qm-panel-2);
+}
+.qm-tuneup-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.qm-tuneup-figure img {
+  width: 100%;
+  max-height: 340px;
+  object-fit: contain;
+  border: 1px solid var(--qm-border);
+  background: #fff;
+}
+.qm-tuneup-figure figcaption {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-tuneup-missing,
+.qm-tuneup-error {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+}
+.qm-tuneup-notes {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--qm-text-dim);
+  font-size: var(--qm-fs-micro);
+}
+@media (max-width: 720px) {
+  .qm-tuneup-link { grid-template-columns: minmax(0, 1fr); }
+  .qm-tuneup-stage-head {
+    grid-template-columns: 1.4rem 0.55rem 1fr 0.9rem;
+  }
+  .qm-tuneup-fn,
+  .qm-tuneup-metric { display: none; }
+}
+
+/* ── Register 卡（子任务④）：只读快照 + 本地副本编辑 ───────────────────── */
+.qm-reg-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  font-size: var(--qm-fs-small);
+}
+.qm-reg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.qm-reg-bar .qm-field { flex: 1 1 9rem; }
+.qm-reg-input,
+.qm-hist-input,
+.qm-hist-select {
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  background: var(--qm-panel);
+  color: var(--qm-text);
+  padding: 0.3rem 0.45rem;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-small);
+  min-width: 0;
+}
+.qm-reg-input:focus,
+.qm-hist-input:focus,
+.qm-hist-select:focus {
+  outline: 1px solid var(--qm-accent);
+  border-color: var(--qm-accent);
+}
+.qm-reg-input[data-unreadable="true"] {
+  color: var(--qm-err);
+  background: var(--qm-accent-soft);
+  cursor: not-allowed;
+}
+.qm-reg-count {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-accent);
+  align-self: center;
+}
+.qm-reg-notice,
+.qm-hist-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  border-left: 3px solid var(--qm-accent);
+  background: var(--qm-accent-soft);
+  padding: 0.45rem 0.65rem;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+.qm-reg-notice strong,
+.qm-hist-notice strong {
+  color: var(--qm-accent);
+  font-weight: 600;
+}
+.qm-reg-error,
+.qm-hist-error {
+  border: 1px solid var(--qm-err);
+  color: var(--qm-err);
+  padding: 0.45rem 0.6rem;
+  font-size: var(--qm-fs-micro);
+  font-family: var(--qm-mono);
+}
+.qm-reg-meta,
+.qm-hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+  font-family: var(--qm-mono);
+}
+.qm-reg-meta b,
+.qm-hist-meta b { color: var(--qm-text); font-weight: 600; }
+.qm-reg-diff {
+  border: 1px solid var(--qm-border);
+  padding: 0.4rem 0.6rem;
+}
+.qm-reg-diff summary {
+  cursor: pointer;
+  color: var(--qm-accent);
+  font-size: var(--qm-fs-micro);
+}
+.qm-reg-diff-list { margin-top: 0.4rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.qm-reg-diff-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.4rem;
+  align-items: center;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+.qm-reg-diff-path { color: var(--qm-text-dim); }
+.qm-reg-diff-old { color: var(--qm-err); word-break: break-all; }
+.qm-reg-diff-arrow { color: var(--qm-text-mute); }
+.qm-reg-diff-new { color: var(--qm-ok); word-break: break-all; }
+.qm-reg-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 26rem;
+  overflow: auto;
+}
+.qm-reg-group { border: 1px solid var(--qm-border); }
+.qm-reg-group-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--qm-panel);
+  color: var(--qm-text);
+  padding: 0.32rem 0.55rem;
+  cursor: pointer;
+  font-size: var(--qm-fs-small);
+  text-align: left;
+}
+.qm-reg-group-head:hover { background: var(--qm-accent-soft); }
+.qm-reg-chevron { color: var(--qm-accent); font-size: var(--qm-fs-micro); }
+.qm-reg-group-name { font-weight: 600; flex: 1; }
+.qm-reg-group-count { color: var(--qm-text-mute); font-family: var(--qm-mono); font-size: var(--qm-fs-micro); }
+.qm-reg-group-body { border-top: 1px solid var(--qm-border); padding: 0.35rem 0.55rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.qm-reg-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 2.4fr) auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+.qm-reg-row[data-dirty="true"] { outline: 1px solid var(--qm-accent); outline-offset: -1px; }
+.qm-reg-key {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-reg-dirty { color: var(--qm-accent); font-size: var(--qm-fs-micro); }
+.qm-reg-unreadable { color: var(--qm-err); font-size: var(--qm-fs-micro); }
+.qm-reg-empty { color: var(--qm-text-mute); font-size: var(--qm-fs-micro); padding: 0.5rem 0; }
+
+/* ── History 卡（子任务⑤）：两类来源分开呈现 ─────────────────────────── */
+.qm-hist-root { display: flex; flex-direction: column; gap: 0.6rem; font-size: var(--qm-fs-small); }
+.qm-hist-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--qm-border); }
+.qm-hist-tab {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--qm-text-dim);
+  padding: 0.4rem 0.9rem;
+  cursor: pointer;
+  font-size: var(--qm-fs-micro);
+  font-weight: 600;
+  border-bottom: 2px solid transparent;
+}
+.qm-hist-tab:hover { color: var(--qm-accent); }
+.qm-hist-tab.is-active { color: var(--qm-accent); border-bottom-color: var(--qm-accent); }
+.qm-hist-pane { display: flex; flex-direction: column; gap: 0.5rem; }
+.qm-hist-source-tag {
+  align-self: flex-start;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--qm-border);
+  color: var(--qm-text-dim);
+}
+.qm-hist-tag-dv { border-left: 3px solid var(--qm-accent); }
+.qm-hist-tag-qwf { border-left: 3px solid var(--qm-ok); }
+.qm-hist-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+.qm-hist-bar .qm-field { flex: 1 1 12rem; }
+.qm-hist-meta-inline { color: var(--qm-text-mute); font-family: var(--qm-mono); font-size: var(--qm-fs-micro); align-self: center; }
+.qm-hist-samples { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.qm-hist-sub { color: var(--qm-text-dim); font-size: var(--qm-fs-micro); }
+.qm-hist-chip {
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  background: var(--qm-panel);
+  color: var(--qm-accent);
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+.qm-hist-chip:hover { background: var(--qm-accent-soft); }
+.qm-hist-table-wrap { border: 1px solid var(--qm-border); }
+.qm-hist-table { width: 100%; border-collapse: collapse; font-size: var(--qm-fs-micro); }
+.qm-hist-table th,
+.qm-hist-table td { padding: 0.3rem 0.55rem; text-align: left; border-bottom: 1px solid var(--qm-border); }
+.qm-hist-table th { color: var(--qm-text-mute); font-weight: 600; background: var(--qm-panel); }
+.qm-hist-mono { font-family: var(--qm-mono); }
+.qm-hist-run-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
+.qm-hist-run-list { display: flex; flex-direction: column; gap: 0.25rem; max-height: 20rem; overflow: auto; }
+.qm-hist-run {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  background: var(--qm-panel);
+  color: var(--qm-text);
+  padding: 0.4rem 0.55rem;
+  cursor: pointer;
+  text-align: left;
+}
+.qm-hist-run:hover { background: var(--qm-accent-soft); }
+.qm-hist-run.is-active { border-color: var(--qm-accent); outline: 1px solid var(--qm-accent); outline-offset: -1px; }
+.qm-hist-run-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; }
+.qm-hist-run-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qm-hist-run-sub { display: flex; flex-wrap: wrap; gap: 0.6rem; font-family: var(--qm-mono); font-size: var(--qm-fs-micro); color: var(--qm-text-mute); }
+.qm-hist-status { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); padding: 0.05rem 0.4rem; border: 1px solid var(--qm-border); }
+.qm-hist-ok { color: var(--qm-ok); }
+.qm-hist-err { color: var(--qm-err); }
+.qm-hist-status.qm-hist-ok { border-color: var(--qm-ok); }
+.qm-hist-status.qm-hist-err { border-color: var(--qm-err); }
+.qm-hist-status.qm-hist-run { color: var(--qm-accent); border-color: var(--qm-accent); }
+.qm-hist-status.qm-hist-idle { color: var(--qm-text-mute); }
+.qm-hist-run-detail { border: 1px solid var(--qm-border); padding: 0.5rem 0.6rem; display: flex; flex-direction: column; gap: 0.4rem; max-height: 20rem; overflow: auto; }
+.qm-hist-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; }
+.qm-hist-nodes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.qm-hist-node { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); color: var(--qm-text-dim); border-bottom: 1px solid var(--qm-border); padding: 0.15rem 0; }
+.qm-hist-empty { color: var(--qm-text-mute); font-size: var(--qm-fs-micro); padding: 0.4rem 0; }
+@media (max-width: 900px) {
+  .qm-hist-run-layout { grid-template-columns: minmax(0, 1fr); }
+  .qm-reg-diff-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .qm-reg-diff-path { grid-column: 1 / -1; }
+}
+
+/* ------------------------------------------------------------------
+   控制台收敛改造（2026-12-07）：三张卡 + 顶栏浮层 + 进度条
+   原则：页面只留最直观的信息，其余收进按钮浮层。
+   ------------------------------------------------------------------ */
+
+/* 按钮三级形态：主操作实心 / 次操作描边 / 信息类纯图标 */
+.qm-btn-primary {
+  background: var(--qm-accent);
+  border-color: var(--qm-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.qm-btn-primary:hover {
+  color: #fff;
+  filter: brightness(1.06);
+}
+.qm-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.qm-btn-icon {
+  padding: 0.3rem 0.42rem;
+}
+.qm-btn-sm {
+  padding: 0.18rem 0.42rem;
+  font-size: var(--qm-fs-micro);
+}
+.qm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.qm-header-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 0 0.15rem;
+  background: var(--qm-border);
+}
+
+/* 顶栏浮层（微服务 / 寄存器 / 历史 / 测控栈） */
+.qm-header-pop {
+  position: fixed;
+  z-index: 60;
+  max-height: min(78vh, 900px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--qm-border-strong);
+  background: var(--qm-panel);
+  box-shadow: var(--qm-shadow);
+}
+.qm-header-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--qm-border);
+  background: var(--qm-bg);
+}
+.qm-header-pop-body {
+  overflow: auto;
+  padding: 0.6rem;
+}
+
+/* 全流程调控进度条 */
+.qm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.45rem 0;
+}
+.qm-progress-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.qm-progress-title {
+  font-size: var(--qm-fs-body);
+  font-weight: 600;
+}
+.qm-progress-count {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-progress-stage {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+.qm-progress-track {
+  position: relative;
+  height: 6px;
+  background: var(--qm-grid);
+  overflow: hidden;
+}
+.qm-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--qm-accent);
+  transition: width 0.4s ease;
+}
+.qm-progress-bar[data-tone="fail"] {
+  background: var(--qm-err);
+}
+.qm-progress-bar[data-indeterminate="true"] {
+  width: 35%;
+  animation: qm-progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes qm-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+.qm-progress-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.qm-progress-tick {
+  width: 0.7rem;
+  height: 0.25rem;
+  background: var(--qm-grid);
+}
+.qm-progress-tick[data-tone="done"] { background: var(--qm-ok); }
+.qm-progress-tick[data-tone="failed"] { background: var(--qm-err); }
+.qm-progress-tick[data-tone="running"] { background: var(--qm-accent); }
+.qm-progress-error {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+}
+
+/* 当前运行的实验（单条 strip） */
+.qm-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--qm-border);
+}
+.qm-live-source {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+.qm-live-desc {
+  font-size: var(--qm-fs-body);
+}
+.qm-live-elapsed {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-live-track {
+  position: relative;
+  flex: 1 1 140px;
+  height: 3px;
+  background: var(--qm-grid);
+  overflow: hidden;
+}
+.qm-live-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  background: var(--qm-accent);
+  animation: qm-progress-slide 1.4s ease-in-out infinite;
+}
+
+/* QWF 流程 + 近期作业（合并卡） */
+.qm-qwf {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 250px);
+  grid-template-rows: minmax(180px, 1fr);
+  gap: 0.7rem;
+  height: 100%;
+  min-height: 0;
+}
+.qm-qwf[data-editing="true"] {
+  /* 编辑态：比例变量由组件写入（拖动分隔条实时更新） */
+  grid-template-columns: minmax(0, var(--qm-qwf-main-ratio, 1fr)) 8px
+    minmax(190px, var(--qm-qwf-side-ratio, 1fr));
+  gap: 0;
+}
+.qm-qwf-main {
+  min-width: 0;
+  min-height: 180px;
+  overflow: auto;
+}
+.qm-qwf-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  border-left: 1px solid var(--qm-border);
+  padding-left: 0.6rem;
+  min-height: 0;
+}
+.qm-qwf[data-editing="true"] > .qm-qwf-side {
+  display: grid;
+  grid-template-rows: minmax(0, var(--qm-qwf-split-top, 1fr)) 7px
+    minmax(0, var(--qm-qwf-split-bottom, 1fr));
+  gap: 0;
+  padding-left: 0.5rem;
+}
+.qm-qwf-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+/* 编辑布局时卡内子区（QWF 卡试点）：可拖动分隔条 */
+.qm-qwf-resizer {
+  display: none;
+  flex: none;
+  background: transparent;
+  touch-action: none;
+  z-index: 1;
+}
+.qm-qwf[data-editing="true"] > .qm-qwf-resizer-col,
+.qm-qwf[data-editing="true"] .qm-qwf-side > .qm-qwf-resizer-row {
+  display: block;
+}
+.qm-qwf-resizer-col {
+  width: 8px;
+  cursor: col-resize;
+  position: relative;
+}
+.qm-qwf-resizer-col::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: var(--qm-border);
+  transition: background 0.15s ease;
+}
+.qm-qwf-resizer-row {
+  height: 7px;
+  cursor: row-resize;
+  position: relative;
+}
+.qm-qwf-resizer-row::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  background: var(--qm-border);
+  transition: background 0.15s ease;
+}
+.qm-qwf-resizer:hover::after,
+.qm-qwf-resizer:active::after {
+  background: var(--qm-accent);
+}
+.qm-qwf-side-main,
+.qm-qwf-side-bottom {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.qm-qwf-side-main {
+  overflow: hidden;
+}
+.qm-qwf-side-main > .qm-job-list {
+  flex: 1 1 auto;
+}
+.qm-qwf-side-bottom {
+  overflow: auto;
+}
+.qm-qwf-toggle {
+  display: inline-flex;
+  gap: 0.2rem;
+}
+.qm-qwf-code {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  height: 100%;
+}
+.qm-qwf-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.qm-qwf-code-id {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-qwf-pre {
+  margin: 0;
+  max-height: 100%;
+  overflow: auto;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.qm-qwf-follow {
+  align-self: flex-start;
+}
+
+/* 恢复运行前参数 / 应用运行后参数（QWF 结论下方 + 本次运行图下方） */
+.qm-param-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-bg-2);
+}
+.qm-param-recovery-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-param-recovery-title {
+  font-weight: 600;
+  color: var(--qm-text);
+}
+.qm-param-recovery-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.qm-param-recovery-ok {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-ok);
+  line-height: 1.4;
+}
+.qm-param-recovery-warn {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+  line-height: 1.4;
+}
+.qm-param-recovery-detail {
+  margin: 0;
+  max-height: 7rem;
+  overflow: auto;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* t9：是否更新参数勾选框（默认关；勾选后仍需按钮确认，不碰写闸门） */
+.qm-autowrite-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--qm-text);
+  cursor: pointer;
+}
+.qm-autowrite-check input {
+  accent-color: var(--qm-accent);
+  cursor: pointer;
+}
+
+/* t16 A4：参数写入结果卡片 + 写入/回退审计列表（复用 qm-param-recovery 视觉语言） */
+.qm-wb-result[data-tone="ok"] {
+  border-left: 3px solid var(--qm-ok);
+}
+.qm-wb-result[data-tone="warn"] {
+  border-left: 3px solid var(--qm-err);
+}
+.qm-wb-line {
+  font-size: var(--qm-fs-micro);
+  line-height: 1.45;
+  color: var(--qm-text-mute);
+}
+.qm-wb-line b {
+  color: var(--qm-text);
+}
+.qm-wb-meta {
+  color: var(--qm-text-mute);
+}
+.qm-wb-checks,
+.qm-wb-cands,
+.qm-wb-records {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: var(--qm-fs-micro);
+  line-height: 1.45;
+  color: var(--qm-text-mute);
+}
+.qm-wb-checks li,
+.qm-wb-cands li,
+.qm-wb-record {
+  padding: 0.1rem 0;
+  border-bottom: 1px dashed var(--qm-border);
+}
+.qm-wb-records {
+  max-height: 16rem;
+  overflow: auto;
+  list-style: none;
+  padding-left: 0;
+}
+.qm-wb-record-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0.25rem 0.2rem;
+  font-size: var(--qm-fs-micro);
+  line-height: 1.45;
+  color: var(--qm-text);
+}
+.qm-wb-record-btn:hover {
+  background: var(--qm-bg-3);
+}
+.qm-wb-audit input,
+.qm-wb-audit select {
+  max-width: 16rem;
+}
+
+.qm-job-row-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  font: inherit;
+}
+.qm-job-row-btn:hover {
+  border-color: var(--qm-border-strong);
+}
+.qm-job-row-btn[data-active="true"] {
+  border-color: var(--qm-accent);
+}
+
+@media (max-width: 900px) {
+  .qm-qwf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .qm-qwf-side {
+    border-left: none;
+    border-top: 1px solid var(--qm-border);
+    padding-left: 0;
+    padding-top: 0.5rem;
+  }
+  .qm-qwf[data-editing="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* 窄屏隐藏列分隔条（仍可经行分隔条调上下比例） */
+  .qm-qwf-resizer-col {
+    display: none !important;
+  }
+}
+
+/* 近期作业分页（每页 5 条 · 按时间倒排） */
+.qm-job-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  margin-top: 0.15rem;
+}
+.qm-job-pager-info {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+.qm-job-pager .qm-btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 每页条数下拉（近期作业 / DataVault 目录共用） */
+.qm-page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+.qm-page-size select {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  padding: 1px 4px;
+  background: var(--qm-panel);
+  color: var(--qm-text);
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+}
+
+/* ── 本次运行图：按画布自适应 / 原始尺寸 ────────────────────────────── */
+.qm-plot-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+.qm-plot-figure {
+  /* 绘图区高度跟卡片走，图超了就滚动兜底（不撑破卡片） */
+  max-height: min(52vh, 560px);
+  overflow: auto;
+  border: 1px solid var(--qm-border);
+  background: #fff;
+}
+.qm-plot-grid[data-fit="contain"] .qm-plot-img {
+  /* 适应画布：等比缩放到绘图区宽度，小图也放大，不溢出 */
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  max-height: min(50vh, 520px);
+  object-fit: contain;
+}
+.qm-plot-grid[data-fit="original"] .qm-plot-img {
+  max-width: none;
+  max-height: none;
+  width: auto;
+  height: auto;
+}
+
+/* ── 状态图 横向 / 纵向 排布切换 ─────────────────────────────────────── */
+.qm-orient-switch {
+  display: inline-flex;
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+  overflow: hidden;
+}
+.qm-orient-btn {
+  font-family: inherit;
+  font-size: var(--qm-fs-micro);
+  padding: 1px 7px;
+  background: transparent;
+  color: var(--qm-text-mute);
+  border: none;
+  border-right: 1px solid var(--qm-border);
+  cursor: pointer;
+}
+.qm-orient-btn:last-child {
+  border-right: none;
+}
+.qm-orient-btn.is-active {
+  background: var(--qm-accent-soft);
+  color: var(--qm-accent);
+  font-weight: 600;
+}
+
+/* ── 顶栏「测控站组件」浮层：单栏四段纵向排 ────────────────────────────
+   2026-12-09 定稿：① 服务与测控栈启停 ② 只读设备清单 ③ LO 微波源
+   ④ Registry 管理。四段同级纵向堆叠，宽度足够，避免 compact 下 4 列换行拥挤。 */
+.qm-station {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.qm-station--single {
+  min-width: 0;
+}
+.qm-station-sec {
+  border-top: 1px dashed var(--qm-border);
+  padding-top: 0.45rem;
+  min-width: 0;
+}
+.qm-station-sec:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+/* 单栏下把各子面板的外边距收紧，节省纵向空间；.qm-stack-top 三列改单列。 */
+.qm-station--single .qm-stack-top {
+  grid-template-columns: minmax(0, 1fr);
+}
+.qm-station--single .qm-stack-col {
+  border: none;
+  background: transparent;
+  padding: 0 0 0.35rem;
+}
+.qm-station--single .qm-stack-col + .qm-stack-col {
+  border-top: 1px dashed var(--qm-border);
+  padding-top: 0.4rem;
+}
+/* 微波源 / Registry 行只有「名 + 状态 + 动作」3 个格子，去掉默认首列圆点位。 */
+.qm-station--single .qm-stack-row--plain {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.qm-station-sec-h {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.35rem;
+}
+.qm-station-sec-icon {
+  display: inline-flex;
+  color: var(--qm-text-mute);
+}
+.qm-mono-note {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+/* ── 第三卡 DATA · DataVault 历史数据集目录 ─────────────────────────── */
+.qm-dv-dir {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.4rem;
+  border-top: 1px solid var(--qm-border);
+  padding-top: 0.45rem;
+  min-width: 0;
+}
+.qm-dv-dir-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.qm-dv-dir-head .qm-mono-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-dv-dir-sel {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  max-width: 100%;
+  padding: 2px 4px;
+  background: var(--qm-panel);
+  color: var(--qm-text);
+  border: 1px solid var(--qm-border);
+  border-radius: 0;
+}
+.qm-dv-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.qm-dv-dir-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  padding: 3px 5px;
+  background: transparent;
+  color: var(--qm-text);
+  border: 1px solid transparent;
+  border-left: 2px solid var(--qm-border);
+  font-family: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.qm-dv-dir-row:hover {
+  background: var(--qm-panel-2);
+  border-left-color: var(--qm-accent);
+}
+.qm-dv-dir-row[disabled] {
+  opacity: 0.55;
+  cursor: progress;
+}
+.qm-dv-dir-name {
+  font-size: var(--qm-fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-dv-dir-meta {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-dv-picked {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: var(--qm-fs-micro);
+}
+.qm-link-btn {
+  color: var(--qm-accent);
+  cursor: pointer;
+  border-bottom: 1px dashed var(--qm-accent);
+}
+
+/* ── 第二卡底部「运行结论」：默认折叠，展开后通知 + 指标表 + 上次对比 ── */
+.qm-concl {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  border-top: 1px solid var(--qm-border);
+  padding-top: 0.35rem;
+  min-width: 0;
+}
+.qm-concl-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0;
+  padding: 0.15rem 0.2rem;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+}
+.qm-concl-toggle:hover {
+  border-color: var(--qm-border-strong);
+}
+.qm-concl-caret {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  width: 0.8rem;
+  flex: 0 0 auto;
+}
+.qm-concl-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+.qm-concl-run {
+  flex: 0 0 auto;
+  font-family: var(--qm-mono);
+  font-size: 0.62rem;
+  color: var(--qm-text-mute);
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-concl-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: min(32vh, 320px);
+  overflow: auto;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--qm-border);
+  background: var(--qm-panel);
+}
+.qm-concl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: var(--qm-fs-micro);
+}
+.qm-concl-outcome {
+  margin: 0;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text);
+  border-left: 2px solid var(--qm-accent);
+  padding-left: 0.4rem;
+}
+.qm-concl-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.qm-concl-notice-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.qm-concl-notice {
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text);
+}
+.qm-concl-node {
+  flex: 0 0 auto;
+  font-family: var(--qm-mono);
+  font-size: 0.62rem;
+  color: var(--qm-text-mute);
+}
+.qm-concl-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-width: 0;
+}
+.qm-concl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--qm-fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+.qm-concl-table th,
+.qm-concl-table td {
+  text-align: left;
+  padding: 0.14rem 0.3rem;
+  border-bottom: 1px solid var(--qm-border);
+  white-space: nowrap;
+}
+.qm-concl-table thead th {
+  color: var(--qm-text-mute);
+  font-weight: 600;
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.qm-concl-table tbody th {
+  font-weight: 500;
+  color: var(--qm-text);
+}
+.qm-concl-cur {
+  color: var(--qm-text);
+}
+.qm-concl-prev {
+  color: var(--qm-text-dim);
+}
+.qm-concl-delta[data-delta="up"] {
+  color: #2f855a;
+}
+.qm-concl-delta[data-delta="down"] {
+  color: #c53030;
+}
+.qm-concl-delta[data-delta="flat"],
+.qm-concl-delta[data-delta="none"] {
+  color: var(--qm-text-mute);
+}
+.qm-concl-src {
+  margin: 0;
+  font-size: 0.62rem;
+  color: var(--qm-text-mute);
+  font-family: var(--qm-mono);
+}
+.qm-concl-empty {
+  margin: 0;
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+}
+
+/* ── 顶栏：调控 / 演示 模式弹窗 + 测控站浮层紧凑化（m12468 · m12483）───── */
+.qm-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8vh 16px 16px;
+  background: var(--qm-overlay);
+}
+.qm-modal {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(80vh, 720px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--qm-border-strong);
+  background: var(--qm-panel);
+  box-shadow: var(--qm-shadow);
+}
+.qm-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border-bottom: 1px solid var(--qm-border);
+  background: var(--qm-bg);
+}
+.qm-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.6rem;
+}
+.qm-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+  border: 1px solid var(--qm-border);
+  padding: 0.55rem 0.65rem;
+  background: var(--qm-panel-2);
+}
+.qm-mode-card-h {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.qm-mode-badge,
+.qm-mode-chip {
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+}
+.qm-mode-badge[data-mode="real"],
+.qm-mode-chip[data-mode="real"] {
+  color: var(--qm-ok);
+}
+.qm-mode-badge[data-mode="demo"],
+.qm-mode-chip[data-mode="demo"] {
+  color: var(--qm-warn);
+}
+.qm-mode-title {
+  font-size: var(--qm-fs-body);
+  font-weight: 600;
+}
+.qm-mode-desc {
+  margin: 0;
+  font-size: var(--qm-fs-meta);
+  line-height: 1.55;
+  color: var(--qm-text-dim);
+}
+.qm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-dim);
+}
+
+/* ── 仪器层准备与核查（只读，560px 浮层内紧凑三区） ────────────────────── */
+.qm-ip-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.qm-ip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.qm-ip-detect-btn {
+  flex: none;
+}
+.qm-ip-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.55rem;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--qm-border);
+  border-left: 3px solid var(--qm-ok);
+  background: var(--qm-bg);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+}
+.qm-ip-summary[data-ok="false"] {
+  border-left-color: var(--qm-err);
+}
+.qm-ip-summary-time {
+  color: var(--qm-accent);
+  font-weight: 600;
+}
+.qm-ip-sub {
+  border-top: 1px dashed var(--qm-border);
+  padding-top: 0.35rem;
+  min-width: 0;
+}
+.qm-ip-sub-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-bottom: 0.25rem;
+}
+.qm-ip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.12rem 0;
+  min-width: 0;
+}
+.qm-ip-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--qm-text-mute);
+}
+.qm-ip-dot[data-alive="true"] {
+  background: var(--qm-ok);
+}
+.qm-ip-label {
+  flex: none;
+  font-size: var(--qm-fs-meta);
+  color: var(--qm-text-dim);
+}
+.qm-ip-label--ch {
+  width: 2.6rem;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+}
+.qm-ip-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-ip-note {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  line-height: 1.45;
+  padding-top: 0.15rem;
+}
+.qm-ip-degraded {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-err);
+  border-left: 2px solid var(--qm-err);
+  padding: 0.2rem 0.4rem;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.qm-ip-dev {
+  margin-top: 0.25rem;
+  border-left: 2px solid var(--qm-border);
+  padding-left: 0.35rem;
+  min-width: 0;
+}
+.qm-ip-dev-h {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+/* 只读设备清单表：设备名称 / IP / 设备名称·型号 / 状态 四列 */
+.qm-ip-inv-table {
+  border: 1px solid var(--qm-border);
+  min-width: 0;
+}
+.qm-ip-inv-head,
+.qm-ip-inv-row {
+  display: grid;
+  grid-template-columns: minmax(4.5rem, 1.1fr) minmax(5.5rem, 1.2fr) minmax(5rem, 1.1fr) minmax(6rem, 1.6fr);
+  gap: 0.3rem;
+  padding: 0.22rem 0.35rem;
+  align-items: baseline;
+}
+.qm-ip-inv-head {
+  background: var(--qm-bg-soft, var(--qm-panel));
+  color: var(--qm-text-mute);
+  font-size: var(--qm-fs-micro);
+  border-bottom: 1px solid var(--qm-border);
+}
+.qm-ip-inv-row {
+  border-bottom: 1px solid var(--qm-border);
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text);
+}
+.qm-ip-inv-row:last-child {
+  border-bottom: none;
+}
+.qm-ip-inv-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.qm-ip-inv-row[data-kind="uwave"] {
+  color: var(--qm-accent);
+}
+
+/* 测控站浮层紧凑化：宽度收紧 + 间距压缩 */
+.qm-header-pop[data-compact="true"] .qm-header-pop-body {
+  padding: 0.45rem;
+}
+.qm-header-pop[data-compact="true"] .qm-station {
+  gap: 0.35rem;
+}
+.qm-header-pop[data-compact="true"] .qm-station-sec {
+  padding-top: 0.3rem;
+}
+/* 单栏四段：设备清单用满宽，四列恢复宽松值，避免 compact 下挤压换行。 */
+.qm-header-pop[data-compact="true"] .qm-ip-inv-head,
+.qm-header-pop[data-compact="true"] .qm-ip-inv-row {
+  grid-template-columns: minmax(5.5rem, 1.2fr) minmax(6.5rem, 1.3fr) minmax(6rem, 1.2fr) minmax(7rem, 1.6fr);
+  gap: 0.35rem;
+  padding: 0.22rem 0.35rem;
+  font-size: inherit;
+}
+.qm-header-pop[data-compact="true"] .qm-ip-summary,
+.qm-header-pop[data-compact="true"] .qm-ip-degraded {
+  font-size: var(--qm-fs-micro);
+  line-height: 1.4;
+}
+
+/* ── 整页右下角日志浮窗（可折叠；纯只读） ───────────────────────────── */
+.qm-log-dock {
+  position: fixed;
+  right: 0.85rem;
+  bottom: 0.85rem;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  max-width: min(480px, calc(100vw - 1.7rem));
+}
+.qm-log-dock-toggle {
+  border: 1px solid var(--qm-border);
+  border-radius: 999px;
+  background: var(--qm-panel-1, var(--qm-panel-2));
+  color: var(--qm-text);
+  padding: 0.3rem 0.85rem;
+  font-size: var(--qm-fs-micro);
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+.qm-log-dock-toggle:hover {
+  border-color: var(--qm-accent);
+  color: var(--qm-accent);
+}
+.qm-log-dock-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 1.7rem));
+  max-height: min(60vh, 520px);
+  border: 1px solid var(--qm-border);
+  border-radius: 0.55rem;
+  background: var(--qm-panel-1, var(--qm-panel-2));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  padding: 0.5rem 0.6rem;
+  gap: 0.35rem;
+}
+.qm-log-dock-head,
+.qm-log-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.qm-log-dock-head .qm-kicker {
+  flex: 1 1 auto;
+}
+.qm-log-dock-select {
+  flex: 1 1 12rem;
+  min-width: 0;
+  background: var(--qm-panel-2);
+  color: var(--qm-text);
+  border: 1px solid var(--qm-border);
+  border-radius: 0.3rem;
+  padding: 0.2rem 0.35rem;
+  font-size: var(--qm-fs-micro);
+}
+.qm-log-dock-note {
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-mute);
+  line-height: 1.4;
+}
+.qm-log-dock-body {
+  flex: 1 1 auto;
+  min-height: 4rem;
+  margin: 0;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--qm-border);
+  border-radius: 0.3rem;
+  background: var(--qm-code-bg, rgba(0, 0, 0, 0.18));
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  line-height: 1.45;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── 编辑布局：顶栏开关按钮（滑块图标） ─────────────────────────────── */
+.qm-layout-toggle {
+  gap: 0.3rem;
+}
+.qm-layout-toggle svg {
+  flex: none;
+  display: block;
+}
+
+/* ── QWF 卡：编辑态「近期作业 / 运行结论」可拖高度的可视手柄 ─────────── */
+/* 复用既有 .qm-qwf-resizer-row 拖动机制；只强化手柄外观，非编辑态布局不变。 */
+.qm-qwf[data-editing="true"] .qm-qwf-side > .qm-qwf-resizer-row::after {
+  inset: 2px 0;
+  background: var(--qm-border-strong);
+}
+/* 中央三道刻痕，明确「可上下拖」 */
+.qm-qwf[data-editing="true"] .qm-qwf-side > .qm-qwf-resizer-row::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 30px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--qm-text-dim) 0,
+    var(--qm-text-dim) 1px,
+    transparent 1px,
+    transparent 2px
+  );
+  border-left: 1px solid var(--qm-text-dim);
+  border-right: 1px solid var(--qm-text-dim);
+  opacity: 0.75;
+  pointer-events: none;
+}
+.qm-qwf[data-editing="true"] .qm-qwf-side > .qm-qwf-resizer-row:hover::after,
+.qm-qwf[data-editing="true"] .qm-qwf-side > .qm-qwf-resizer-row:active::after {
+  background: var(--qm-accent);
+}
+
+/* ── 第二卡流程图：工作台同款 QwfRunFlow 容器兼容（浅色底 + 高度） ──── */
+.qm-qwf-main .react-flow {
+  background: var(--qm-panel);
+}
+.qm-qwf-main .react-flow__renderer,
+.qm-qwf-main .react-flow__pane {
+  min-height: 0;
+}
+
+/* ── 第一卡测控状态转移图：可调整画布（平移 / 缩放 / 节点重排） ────────── */
+/* 只新增样式，不改动上方任何既有规则。 */
+.qm-graph-canvas {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.qm-graph-canvas:active {
+  cursor: grabbing;
+}
+/* 画布铺满卡片可用空间：SVG 按 viewBox 等比缩放到容器宽度，
+   不再用固定像素宽（否则卡片右侧留大片空白）；窄容器仍可横向滚动。 */
+.qm-state-graph {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.qm-graph-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+.qm-graph-canvas > svg {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+}
+.qm-graph-zoom-switch {
+  gap: 0;
+}
+.qm-graph-zoom-btn {
+  min-width: 1.5rem;
+  text-align: center;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+.qm-graph-zoom-value {
+  display: inline-block;
+  min-width: 2.6rem;
+  padding: 1px 4px;
+  text-align: center;
+  font-family: var(--qm-mono);
+  font-size: var(--qm-fs-micro);
+  color: var(--qm-text-dim);
+  border-right: 1px solid var(--qm-border);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 运行结论：实验/比特 chip + 单条综合主指标行（m15574）───────────── */
+.qm-concl-qubit {
+  flex: 0 0 auto;
+  padding: 0 0.35rem;
+  border: 1px solid var(--qm-accent);
+  border-radius: 999px;
+  font-family: var(--qm-mono);
+  font-size: 0.62rem;
+  color: var(--qm-accent);
+}
+.qm-concl-exps {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.qm-concl-exp-chip {
+  padding: 0 0.4rem;
+  border: 1px solid var(--qm-border-strong);
+  border-radius: 999px;
+  font-size: 0.62rem;
+  color: var(--qm-text-dim);
+  line-height: 1.5;
+}
+.qm-concl-mainrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: stretch;
+}
+.qm-concl-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--qm-border);
+  border-radius: 3px;
+  background: var(--qm-panel);
+  font-size: var(--qm-fs-micro);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.qm-concl-chip-name {
+  color: var(--qm-text-dim);
+  white-space: nowrap;
+}
+.qm-concl-chip-value {
+  font-family: var(--qm-mono);
+  color: var(--qm-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.qm-concl-chip-unit {
+  color: var(--qm-text-mute);
+  font-weight: 400;
+  margin-left: 0.1rem;
+}
+.qm-concl-chip-dir {
+  font-size: 0.58rem;
+  color: var(--qm-text-mute);
+  white-space: nowrap;
+}
+.qm-concl-chip-delta {
+  font-size: 0.62rem;
+  white-space: nowrap;
+}
+.qm-concl-chip-delta[data-delta="good"] {
+  color: #2f855a;
+}
+.qm-concl-chip-delta[data-delta="bad"] {
+  color: #c53030;
+}
+.qm-concl-chip-delta[data-delta="flat"],
+.qm-concl-chip-delta[data-delta="none"] {
+  color: var(--qm-text-mute);
+}
+.qm-concl-chip-origin {
+  font-size: 0.58rem;
+  color: #b7791f;
+  border: 1px solid #b7791f;
+  border-radius: 2px;
+  padding: 0 0.2rem;
+}
+.qm-concl-all .qm-concl-table {
+  margin-top: 0.2rem;
+}
+
+/* ── B4：Tier2 模板库管理与审核浮层 ───────────────────────────────────── */
+.qm-tpl-root { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
+.qm-tpl-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.qm-tpl-head strong { font-size: var(--qm-fs-base); }
+.qm-tpl-hint { color: var(--qm-text-mute); font-size: var(--qm-fs-micro); line-height: 1.5; max-width: 52rem; }
+.qm-tpl-actions { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
+.qm-tpl-muted { color: var(--qm-text-mute); font-size: var(--qm-fs-micro); }
+.qm-tpl-error, .qm-tpl-notice { border: 1px solid var(--qm-warn); background: var(--qm-warn-soft); color: var(--qm-warn); padding: 0.25rem 0.45rem; font-size: var(--qm-fs-micro); }
+.qm-tpl-notice { border-color: var(--qm-accent); background: var(--qm-accent-soft); color: var(--qm-accent); }
+.qm-tpl-confirm { border: 1px solid var(--qm-warn); background: var(--qm-warn-soft); padding: 0.45rem 0.55rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.qm-tpl-confirm-detail { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); white-space: pre-wrap; line-height: 1.5; margin: 0; }
+.qm-tpl-confirm-acts { display: flex; justify-content: flex-end; gap: 0.35rem; }
+.qm-tpl-danger { color: #b91c1c; border-color: #b91c1c; }
+.qm-tpl-section { border-top: 1px dashed var(--qm-border); padding-top: 0.4rem; min-width: 0; }
+.qm-tpl-section:first-of-type { border-top: none; padding-top: 0; }
+.qm-tpl-section-h { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem; }
+.qm-tpl-empty { color: var(--qm-text-mute); border: 1px dashed var(--qm-border); padding: 0.4rem 0.55rem; font-size: var(--qm-fs-micro); line-height: 1.5; }
+.qm-tpl-suggestions { display: flex; flex-direction: column; gap: 0.3rem; }
+.qm-tpl-suggestion { border: 1px solid var(--qm-border); border-left: 3px solid var(--qm-accent); background: var(--qm-panel-2); padding: 0.35rem 0.45rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.qm-tpl-suggestion[data-kind="demote"] { border-left-color: var(--qm-warn); }
+.qm-tpl-sug-head { display: flex; align-items: baseline; gap: 0.4rem; flex-wrap: wrap; }
+.qm-tpl-tag { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); border: 1px solid var(--qm-accent); color: var(--qm-accent); padding: 0.02rem 0.3rem; }
+.qm-tpl-suggestion[data-kind="demote"] .qm-tpl-tag { border-color: var(--qm-warn); color: var(--qm-warn); }
+.qm-tpl-sug-acts { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.qm-tpl-filters { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: flex-end; margin-bottom: 0.35rem; }
+.qm-tpl-filters label { display: inline-flex; flex-direction: column; gap: 0.15rem; font-size: var(--qm-fs-micro); color: var(--qm-text-mute); }
+.qm-tpl-filters select, .qm-tpl-filters input { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); padding: 0.12rem 0.3rem; background: var(--qm-panel); color: var(--qm-text); border: 1px solid var(--qm-border); }
+.qm-tpl-filters input { width: 5.5rem; }
+.qm-tpl-table { border: 1px solid var(--qm-border); max-height: 22rem; overflow: auto; }
+.qm-tpl-tr { display: grid; grid-template-columns: minmax(7rem, 1.2fr) minmax(11rem, 2fr) minmax(9rem, 1.5fr) 4.5rem 4rem minmax(8rem, 1.2fr) 4.5rem; gap: 0.25rem; padding: 0.22rem 0.35rem; border-bottom: 1px solid var(--qm-border); align-items: baseline; font-family: var(--qm-mono); font-size: var(--qm-fs-micro); min-width: 52rem; }
+.qm-tpl-tr:last-child { border-bottom: none; }
+.qm-tpl-tr:not(.qm-tpl-th) { cursor: pointer; }
+.qm-tpl-tr:not(.qm-tpl-th):hover { background: var(--qm-accent-soft); }
+.qm-tpl-tr[data-active="true"] { outline: 1px solid var(--qm-accent); outline-offset: -1px; }
+.qm-tpl-th { background: var(--qm-panel-2); color: var(--qm-text-mute); position: sticky; top: 0; }
+.qm-tpl-tr > span { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.qm-tpl-id small { display: block; color: var(--qm-text-mute); }
+.qm-tpl-json { color: var(--qm-text-mute); }
+.qm-tpl-detail { display: flex; flex-direction: column; gap: 0.4rem; }
+.qm-tpl-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 0.6rem; }
+.qm-tpl-detail-grid > div { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.qm-tpl-mono { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
+.qm-tpl-pre { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); border: 1px solid var(--qm-border); background: var(--qm-panel-2); padding: 0.3rem 0.4rem; margin: 0; max-height: 8rem; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.qm-tpl-pre--tall { max-height: 14rem; }
+.qm-tpl-evidence { display: flex; flex-direction: column; border: 1px solid var(--qm-border); }
+.qm-tpl-ev-row { display: grid; grid-template-columns: minmax(8rem, 1fr) 3.5rem minmax(6rem, 1fr) minmax(8rem, 1.4fr); gap: 0.25rem; padding: 0.18rem 0.35rem; border-bottom: 1px solid var(--qm-border); font-family: var(--qm-mono); font-size: var(--qm-fs-micro); overflow-wrap: anywhere; }
+.qm-tpl-ev-row:last-child { border-bottom: none; }
+.qm-tpl-manage { border-top: 1px dashed var(--qm-border); padding-top: 0.35rem; display: flex; flex-direction: column; gap: 0.3rem; }
+
+/* B4 详情分区卡片（t39：序列/单步统一目录 + 判据卡片） */
+.qm-tpl-card { border: 1px solid var(--qm-border); background: var(--qm-panel-2); padding: 0.4rem 0.55rem; display: flex; flex-direction: column; gap: 0.28rem; min-width: 0; }
+.qm-tpl-card-h { font-size: var(--qm-fs-micro); font-weight: 600; color: var(--qm-text); border-bottom: 1px dashed var(--qm-border); padding-bottom: 0.18rem; }
+.qm-tpl-kv { display: grid; grid-template-columns: minmax(4.5rem, 0.8fr) minmax(0, 2.2fr); gap: 0.15rem 0.4rem; font-family: var(--qm-mono); font-size: var(--qm-fs-micro); }
+.qm-tpl-kv > span:nth-child(odd) { color: var(--qm-text-mute); }
+.qm-tpl-kv > span { overflow-wrap: anywhere; word-break: break-word; }
+.qm-tpl-metrics { display: flex; flex-direction: column; gap: 0.35rem; }
+.qm-tpl-metric { border: 1px solid var(--qm-border); background: var(--qm-panel); padding: 0.3rem 0.4rem; display: flex; flex-direction: column; gap: 0.18rem; }
+.qm-tpl-metric-h { display: flex; align-items: baseline; gap: 0.4rem; flex-wrap: wrap; font-size: var(--qm-fs-micro); }
+.qm-tpl-steps { display: flex; flex-direction: column; border: 1px solid var(--qm-border); max-height: 16rem; overflow: auto; }
+.qm-tpl-step { display: grid; grid-template-columns: 1.6rem 5.5rem minmax(0, 1fr); gap: 0.3rem; padding: 0.2rem 0.35rem; border-bottom: 1px solid var(--qm-border); font-family: var(--qm-mono); font-size: var(--qm-fs-micro); }
+.qm-tpl-step:last-child { border-bottom: none; }
+.qm-tpl-step-n { color: var(--qm-text-mute); }
+.qm-tpl-step-op { color: var(--qm-accent); overflow-wrap: anywhere; }
+.qm-tpl-step-body { overflow-wrap: anywhere; word-break: break-word; }
+.qm-tpl-raw { border: 1px dashed var(--qm-border); padding: 0.25rem 0.4rem; }
+.qm-tpl-raw > summary { cursor: pointer; font-size: var(--qm-fs-micro); color: var(--qm-text-mute); }
+.qm-tpl-edit { border: 1px solid var(--qm-border); background: var(--qm-panel); padding: 0.35rem 0.45rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.qm-tpl-edit-row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.qm-tpl-edit-row label, .qm-tpl-edit-json { display: inline-flex; flex-direction: column; gap: 0.15rem; font-size: var(--qm-fs-micro); color: var(--qm-text-mute); }
+.qm-tpl-edit-row input { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); padding: 0.12rem 0.3rem; background: var(--qm-panel-2); color: var(--qm-text); border: 1px solid var(--qm-border); min-width: 8rem; }
+.qm-tpl-edit-json textarea { font-family: var(--qm-mono); font-size: var(--qm-fs-micro); padding: 0.25rem 0.35rem; background: var(--qm-panel-2); color: var(--qm-text); border: 1px solid var(--qm-border); width: 100%; resize: vertical; }
+.qm-tpl-scene { color: var(--qm-text-mute); }

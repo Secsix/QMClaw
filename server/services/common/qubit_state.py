@@ -150,7 +150,14 @@ def derive_state(
     if contrast is not None:
         contrast_verdict = evaluate("contrast", contrast, criteria)
         metrics["contrast"] = contrast_verdict
-        if contrast_verdict["verdict"] != "unusable":
+        if contrast_verdict["verdict"] == "unusable":
+            # 测到了但不可用（不是"没跑"）：给出明确理由，避免 missing=contrast
+            # 让人误以为对比度实验从未执行。状态不推进（不伪造证据）。
+            reasons.append(
+                "contrast=%.4f < %.2f（unusable）：态区分不可信，先查 f10 是否偏了、π 脉冲是否在共振"
+                % (float(contrast), float((criteria.get("contrast") or {}).get("unusable", 0.2)))
+            )
+        else:
             amp_ok = True
             reasons.append(
                 "contrast=%.4f（%s）→ π 脉冲幅度已能稳定分辨 0/1，视为 amp_calibrated"

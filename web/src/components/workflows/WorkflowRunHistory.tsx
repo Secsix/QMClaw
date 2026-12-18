@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { api, WorkflowRun, WorkflowRunNode } from "../../lib/api";
+import { api, WorkflowRun } from "../../lib/api";
+import { formatRunTime, statusMeta } from "../../lib/workflowNodeStyle";
+import WorkflowNodeDetailCard from "./WorkflowNodeDetailCard";
 import useViewport from "../../hooks/useViewport";
 
 interface Props {
@@ -16,6 +18,7 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
   const [loading, setLoading] = useState(true);
   const [selectedRun, setSelectedRun] = useState<WorkflowRun | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     loadRuns();
@@ -23,13 +26,19 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
 
   async function loadRuns() {
     setLoading(true);
+    setError(null);
     try {
       // Pass both workflowId and workflowName for fallback matching
       // If workflowId doesn't match (job ID vs saved ID), workflowName will be used
-      const data = await api.listWorkflowRuns(workflowId, workflowName) as WorkflowRun[];
-      setRuns(data);
+      // 接口返回的是 { runs: [...], count } 包装对象（不是裸数组），
+      // 归一化在 api 层的 normalizeWorkflowRunList 里做，这里只消费归一化结果。
+      const data = await api.listWorkflowRuns(workflowId, workflowName);
+      setRuns(data.runs);
+      if (data.error) setError(data.error);
     } catch (err) {
       console.error("Failed to load runs:", err);
+      setRuns([]);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -58,53 +67,13 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
     return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
   }
 
-  function formatTime(iso: string): string {
-    const d = new Date(iso);
-    return d.toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
+  // 视觉口径全部来自共享模块（类型色/状态色/图标/时间格式化），这里只留薄包装。
+  const formatTime = (value: unknown) => formatRunTime(value);
+  const getStatusColor = (status: string) => statusMeta(status).color;
+  const getNodeStatusColor = (status: string) => statusMeta(status).color;
 
-  function getStatusColor(status: string): string {
-    switch (status) {
-      case "completed": return "#22c55e";
-      case "passed": return "#22c55e";
-      case "failed": return "#f87171";
-      case "cancelled": return "#a78bfa";
-      default: return "#64748b";
-    }
-  }
-
-  function getNodeStatusColor(status: string): string {
-    switch (status) {
-      case "completed": return "#22c55e";
-      case "passed": return "#22c55e";
-      case "running": return "#38bdf8";
-      case "failed": return "#f87171";
-      case "error": return "#f87171";
-      case "skipped": return "#a78bfa";
-      default: return "#64748b";
-    }
-  }
-
-  const nodeTypeIcons: Record<string, string> = {
-    experiment: "🔬",
-    quality_gate: "✅",
-    decision: "🧠",
-    analyze: "📊",
-    adjust_params: "⚙️",
-    image_analysis: "🖼",
-    image_classification: "🧠",
-    notify: "📢",
-    code: "🐍",
-    print: "📝",
-    while: "🔄",
-    parallel: "⚡",
-    context: "📦",
-  };
+  // 后端若给了非数组的 nodes，统一归一成空数组，避免 .map / .length 崩溃。
+  const selectedNodes = Array.isArray(selectedRun?.nodes) ? selectedRun.nodes : [];
 
   if (loading) {
     return (
@@ -156,6 +125,39 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
         </div>
       </div>
 
+      {/* Error banner：接口形状不对 / 后端报错时保留可诊断信息，而不是静默空列表 */}
+      {error && (
+        <div style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          padding: "8px 12px",
+          background: "#2a1215",
+          border: "1px solid #7f1d1d",
+          borderRadius: "6px",
+          color: "#fca5a5",
+          fontSize: "12px",
+        }}>
+          <span>⚠</span>
+          <span>Failed to load run history: {error}</span>
+          <button
+            onClick={() => loadRuns()}
+            style={{
+              marginLeft: "auto",
+              padding: "2px 8px",
+              background: "transparent",
+              border: "1px solid #7f1d1d",
+              borderRadius: "4px",
+              color: "#fca5a5",
+              fontSize: "11px",
+              cursor: "pointer",
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Main content */}
       <div style={{
         display: "grid",
@@ -197,7 +199,8 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
           ) : (
             runs.map(run => {
               const isSelected = selectedRun?.id === run.id;
-              const successCount = (run as any).nodes?.filter((n: any) => n.status === "completed" || n.status === "passed").length ?? 0;
+              const nodes = Array.isArray(run.nodes) ? run.nodes : [];
+              const successCount = nodes.filter(n => n.status === "completed" || n.status === "passed").length;
 
               return (
                 <div
@@ -215,7 +218,7 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
                   {/* Time and status */}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                     <span style={{ fontSize: "12px", fontWeight: 600, color: "#e2e8f0" }}>
-                      {formatTime(new Date(run.completedAt).toISOString())}
+                      {formatTime(run.completedAt)}
                     </span>
                     <span style={{
                       padding: "2px 8px",
@@ -231,13 +234,13 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
 
                   {/* Duration and node count */}
                   <div style={{ display: "flex", gap: "12px", fontSize: "11px", color: "#64748b", marginBottom: "8px" }}>
-                    <span>⏱ {formatDuration((run as any).totalDuration)}</span>
-                    <span>📦 {successCount}/{(run as any).nodes?.length ?? 0} nodes</span>
+                    <span>⏱ {formatDuration(run.totalDuration ?? 0)}</span>
+                    <span>📦 {successCount}/{nodes.length} nodes</span>
                   </div>
 
                   {/* Mini node status bar */}
                   <div style={{ display: "flex", gap: "2px" }}>
-                    {(run as any).nodes?.slice(0, 10).map((node: any, i: number) => (
+                    {nodes.slice(0, 10).map((node, i) => (
                       <div
                         key={i}
                         style={{
@@ -248,9 +251,9 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
                         }}
                       />
                     ))}
-                    {((run as any).nodes?.length ?? 0) > 10 && (
+                    {nodes.length > 10 && (
                       <span style={{ fontSize: "9px", color: "#64748b", marginLeft: "4px" }}>
-                        +{((run as any).nodes?.length ?? 0) - 10}
+                        +{nodes.length - 10}
                       </span>
                     )}
                   </div>
@@ -297,232 +300,15 @@ export default function WorkflowRunHistory({ workflowId, workflowName, onBack }:
             scrollbarColor: "#334155 #0a0f1a",
           }}>
             <div style={{ fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "8px" }}>
-              Node Details ({(selectedRun as any).nodes?.length ?? 0} nodes)
+              Node Details ({selectedNodes.length} nodes)
             </div>
 
-            {(selectedRun as any).nodes?.map((node: any) => (
-              <NodeDetailCard
-                key={node.nodeId}
-                node={node}
-                nodeTypeIcons={nodeTypeIcons}
-                getNodeStatusColor={getNodeStatusColor}
-              />
+            {selectedNodes.map((node) => (
+              <WorkflowNodeDetailCard key={node.nodeId} node={node} />
             ))}
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-// ── Node Detail Card ─────────────────────────────────────────────────────────
-
-interface NodeDetailCardProps {
-  node: any;
-  nodeTypeIcons: Record<string, string>;
-  getNodeStatusColor: (status: string) => string;
-}
-
-function NodeDetailCard({ node, nodeTypeIcons, getNodeStatusColor }: NodeDetailCardProps) {
-  const [expanded, setExpanded] = useState(false);
-
-  // Parse metrics from output
-  const metrics = (node as any).output?.metrics || node.metrics || {};
-  const hasMetrics = Object.keys(metrics).length > 0;
-
-  return (
-    <div style={{
-      background: "#0f172a",
-      border: "1px solid #1e293b",
-      borderRadius: "6px",
-      overflow: "hidden",
-    }}>
-      {/* Header */}
-      <div
-        onClick={() => setExpanded(!expanded)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "8px",
-          padding: "10px 12px",
-          cursor: "pointer",
-          background: expanded ? "#1e293b" : "transparent",
-        }}
-      >
-        <span style={{
-          fontSize: "10px",
-          padding: "2px 6px",
-          borderRadius: "4px",
-          background: `${getNodeStatusColor(node.status)}20`,
-          color: getNodeStatusColor(node.status),
-          fontWeight: 600,
-        }}>
-          {node.status.toUpperCase()}
-        </span>
-        <span style={{ fontSize: "14px" }}>
-          {nodeTypeIcons[(node as any).nodeType] || "📦"}
-        </span>
-        <span style={{ fontSize: "12px", fontWeight: 600, color: "#e2e8f0" }}>
-          {node.nodeId}
-        </span>
-        <span style={{ fontSize: "10px", color: "#64748b" }}>
-          {(node as any).nodeType}
-        </span>
-        {node.duration && (
-          <span style={{ fontSize: "10px", color: "#64748b", marginLeft: "auto" }}>
-            {node.duration}ms
-          </span>
-        )}
-        <span style={{ fontSize: "10px", color: "#475569" }}>
-          {expanded ? "▼" : "▶"}
-        </span>
-      </div>
-
-      {/* Expanded content */}
-      {expanded && (
-        <div style={{ padding: "12px", borderTop: "1px solid #1e293b" }}>
-          {/* Metrics */}
-          {hasMetrics && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>METRICS</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                {Object.entries(metrics).map(([key, value]) => (
-                  <span
-                    key={key}
-                    style={{
-                      padding: "2px 8px",
-                      background: "#1e293b",
-                      borderRadius: "4px",
-                      fontSize: "10px",
-                      fontFamily: "monospace",
-                      color: "#94a3b8",
-                    }}
-                  >
-                    {key}: {typeof value === "number" ? value.toFixed(4) : String(value)}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Input config */}
-          {(node as any).input?.config && Object.keys((node as any).input.config).length > 0 && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>INPUT CONFIG</div>
-              <div style={{
-                padding: "8px",
-                background: "#1e293b",
-                borderRadius: "4px",
-                fontSize: "10px",
-                fontFamily: "monospace",
-                color: "#94a3b8",
-                overflow: "auto",
-                maxHeight: "120px",
-              }}>
-                <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                  {JSON.stringify((node as any).input.config, null, 2)}
-                </pre>
-              </div>
-            </div>
-          )}
-
-          {/* Resolved context */}
-          {(node as any).input?.resolvedContext && Object.keys((node as any).input.resolvedContext).length > 0 && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>RESOLVED VALUES</div>
-              <div style={{
-                padding: "8px",
-                background: "#1e293b",
-                borderRadius: "4px",
-                fontSize: "10px",
-                fontFamily: "monospace",
-                color: "#38bdf8",
-                overflow: "auto",
-                maxHeight: "100px",
-              }}>
-                <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                  {JSON.stringify((node as any).input.resolvedContext, null, 2)}
-                </pre>
-              </div>
-            </div>
-          )}
-
-          {/* Output stdout */}
-          {node.output?.stdout && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>OUTPUT</div>
-              <div style={{
-                padding: "8px",
-                background: "#1e293b",
-                borderRadius: "4px",
-                fontSize: "10px",
-                fontFamily: "monospace",
-                color: "#22c55e",
-                overflow: "auto",
-                maxHeight: "150px",
-                whiteSpace: "pre-wrap",
-              }}>
-                {node.output.stdout}
-              </div>
-            </div>
-          )}
-
-          {/* Error */}
-          {node.output?.error && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#f87171", marginBottom: "6px" }}>ERROR</div>
-              <div style={{
-                padding: "8px",
-                background: "#2d1e1e",
-                borderRadius: "4px",
-                fontSize: "10px",
-                fontFamily: "monospace",
-                color: "#f87171",
-                overflow: "auto",
-                maxHeight: "100px",
-                whiteSpace: "pre-wrap",
-              }}>
-                {node.output.error}
-              </div>
-            </div>
-          )}
-
-          {/* Reasoning (for decision nodes) */}
-          {node.output?.reasoning && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>REASONING</div>
-              <div style={{
-                padding: "8px",
-                background: "#1e293b",
-                borderRadius: "4px",
-                fontSize: "10px",
-                color: "#e2e8f0",
-                maxHeight: "100px",
-                overflow: "auto",
-              }}>
-                {String(node.output.reasoning).slice(0, 500)}
-                {String(node.output.reasoning).length > 500 && "..."}
-              </div>
-            </div>
-          )}
-
-          {/* Symptom (for decision nodes) */}
-          {node.output?.symptom && (
-            <div style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "10px", color: "#475569", marginBottom: "6px" }}>SYMPTOM</div>
-              <div style={{
-                padding: "8px",
-                background: "#4c0519",
-                borderRadius: "4px",
-                fontSize: "10px",
-                color: "#f472b6",
-              }}>
-                {String(node.output.symptom)}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

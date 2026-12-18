@@ -8,10 +8,23 @@
  */
 
 import { useState, useCallback, useEffect, useRef } from "react";
-import type { CSSProperties } from "react";
-import { api, Metrics, ExperimentConfig, normalizePlotUrl } from "../lib/api";
+import type { CSSProperties, ReactElement } from "react";
+import {
+  api,
+  Metrics,
+  ExperimentConfig,
+  normalizePlotUrl,
+  abandonQuantumJob,
+  getQuantumJobPoints,
+  stopQuantumJob,
+  type ExperimentRunResult,
+  type QuantumJobPoint,
+} from "../lib/api";
+import { runAutoWriteback } from "../lib/writebackAuto";
 import CollapsibleCommand from "../components/CollapsibleCommand";
 import UnifiedResults from "../components/UnifiedResults";
+import LivePointPlot from "../components/LivePointPlot";
+import EnhancedMetrics from "../components/EnhancedMetrics";
 import JobsPanel from "../components/JobsPanel";
 import QueueStatusBadge from "../components/QueueStatusBadge";
 import WorkflowDesigner from "../components/WorkflowDesigner";
@@ -29,11 +42,34 @@ import { useModelStore } from "../store/modelStore";
 import useViewport from "../hooks/useViewport";
 import ChatHistorySidebar from "../components/ChatHistorySidebar";
 import WorkflowHistorySidebar from "../components/WorkflowHistorySidebar";
+import QwfRunFlow from "../components/workflows/QwfRunFlow";
+import RunToTemplateDialog from "../components/workflows/RunToTemplateDialog";
 import QCATab from "../components/QCATab";
 import ImageAnalysisTab from "../components/tabs/ImageAnalysisTab";
+import ChipViewTab from "../components/tabs/ChipViewTab";
 import VariantGenerator from "../components/VariantGenerator";
 import ThemeToggle from "../components/ThemeToggle";
+import ExpParamsPanel from "../components/ExpParamsPanel";
+import {
+  buildExpCommand,
+  isParamExperiment,
+  loadAllFreqValues,
+  recordFreqValues,
+  validateExpParams,
+} from "../lib/expParams";
 import Link from "next/link";
+import {
+  IconLqcsStack,
+  IconLiveLab,
+  IconMemoryAgent,
+  IconQmclawMark,
+  IconQwfFlow,
+  IconChipGrid,
+  IconRunHistory,
+  IconServiceManager,
+  IconStateMachine,
+} from "../components/control/icons/ControlIcons";
+import "./workspace-swiss.css";
 
 // Plots directory (must match Express server)
 // Uses relative path from project root, or PLOTS_DIR env var
@@ -100,31 +136,38 @@ function saveArray(key: string, value: string[]) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
 }
 
-// Tab: experiments, workflow, agent, images, hermes, qca, image_analysis
-type Tab = "experiments" | "workflow" | "agent" | "images" | "hermes" | "qca" | "image_analysis";
-type ExpType = "spectroscopy" | "s21" | "iqraw" | "t1" | "xeb" | "ramsey" | "piamp" | "s21_dis" | "allxy" | "single_shot" | "pulsed_spec" | "swap" | "drag_calibrate";
+// Tab: experiments, workflow, agent, images, hermes, qca, image_analysis, chips
+type Tab = "experiments" | "workflow" | "agent" | "images" | "hermes" | "qca" | "image_analysis" | "chips";
+
+// 工作台 tab 的图标：与 /control 控制台共用同一套几何图标（400×400、currentColor）
+const TAB_ICONS: Record<Tab, (p: { size?: number; className?: string }) => ReactElement> = {
+  experiments: IconLiveLab,
+  workflow: IconQwfFlow,
+  agent: IconMemoryAgent,
+  images: IconRunHistory,
+  hermes: IconServiceManager,
+  qca: IconStateMachine,
+  image_analysis: IconLqcsStack,
+  chips: IconChipGrid,
+};
+
+// tab 的中文副标题（瑞士风：英文 tab 名 + 中文语义）
+const TAB_LABELS: Record<Tab, string> = {
+  experiments: "实验",
+  workflow: "工作流",
+  agent: "智能体",
+  images: "图像",
+  hermes: "会话",
+  qca: "量子态",
+  image_analysis: "图像分析",
+  chips: "芯片",
+};
+type ExpType = "spectroscopy" | "s21" | "iqraw" | "t1" | "xeb" | "ramsey" | "piamp" | "s21_dis" | "pulsed_spec" | "iqcenter" | "pidf" | "ramsey_t2" | "spinecho_t2" | "s21_power2d" | "s21_zpa2d" | "pulse_shape";
 
 // ── Default values (used for SSR and fallback) ────────────────────────────────
 const defaultQubits: string[] = [];  // Will be loaded from backend
 const defaultSelectedQubit = "";     // Will be set after loading qubits
 const defaultSelectedExp: ExpType = "spectroscopy";
-
-// ── ActionBtn ─────────────────────────────────────────────────────────────────
-
-function ActionBtn({ label, on, color, disabled }: { label: string; on: () => void; color?: string; disabled?: boolean }) {
-  return (
-    <button onClick={on} disabled={disabled} style={{
-      padding: "0.35rem 0.75rem", borderRadius: "0.375rem",
-      border: "1px solid #334155",
-      background: disabled ? "#1e293b" : (color ? color : "#1e293b"),
-      color: disabled ? "#475569" : "#e2e8f0",
-      cursor: disabled ? "not-allowed" : "pointer",
-      fontSize: "0.8rem", opacity: disabled ? 0.6 : 1,
-    }}>
-      {label}
-    </button>
-  );
-}
 
 // ── 窄屏抽屉（侧栏）样式 ────────────────────────────────────────────────────
 // 宽屏时侧栏是普通栅格列；窄屏/紧凑时变成从边缘滑出的抽屉。
@@ -136,14 +179,70 @@ function drawerStyle(side: "left" | "right", open: boolean): CSSProperties {
     [side]: 0,
     width: side === "left" ? "min(78vw, 300px)" : "min(86vw, 340px)",
     zIndex: 60,
-    background: "#0f172a",
+    background: "var(--qm-panel)",
     display: "flex",
     flexDirection: "column",
     overflow: "hidden",
+    borderRight: side === "left" ? "1px solid var(--qm-border)" : undefined,
+    borderLeft: side === "right" ? "1px solid var(--qm-border)" : undefined,
     boxShadow: "0 0 30px rgba(0,0,0,0.55)",
     transform: open ? "translateX(0)" : `translateX(${side === "left" ? "-102%" : "102%"})`,
     transition: "transform 0.18s ease",
   };
+}
+
+// ── 实验运行状态（方案 A：只做进度条，不承诺逐点数据） ───────────────────────
+// 与 QuantumJobState.status / ExperimentRunResult.status 对齐；只用于显示，
+// 不改轮询、不改后端、不伪造百分比。
+type RunPhase = "idle" | "queued" | "running" | "success" | "abandoned" | "error";
+
+function runPhaseLabel(phase: RunPhase): string {
+  switch (phase) {
+    case "queued":
+      return "排队中";
+    case "running":
+      return "运行中";
+    case "success":
+      return "运行完成";
+    case "abandoned":
+      return "已请求停止";
+    case "error":
+      return "运行失败";
+    default:
+      return "";
+  }
+}
+
+function runPhaseFromStatus(status: string): RunPhase {
+  switch (status) {
+    case "queued":
+    case "pending":
+      return "queued";
+    case "running":
+    case "started":
+    case "active":
+    case "in_progress":
+      return "running";
+    case "success":
+    case "completed":
+    case "qiskit_completed":
+    case "offline_simulated":
+      return "success";
+    case "abandoned":
+    case "cancelled":
+    case "rejected":
+      return "abandoned";
+    case "error":
+    case "failed":
+    case "timeout":
+    case "busy":
+    case "offline":
+    case "qiskit_unavailable":
+      return "error";
+    default:
+      // 未知但非终态：按"已开始"处理，避免误标成功。
+      return "running";
+  }
 }
 
 // ── Main Dashboard ────────────────────────────────────────────────────────────
@@ -151,8 +250,41 @@ function drawerStyle(side: "left" | "right", open: boolean): CSSProperties {
 export default function Dashboard() {
   const [serverOk, setServerOk] = useState(false);
   const [running, setRunning] = useState(false);
+  // 进度条专用状态：与 `running`（控制按钮/绘图门）解耦，Execute All 阶段 2/3
+  // 期间 runExperiment 的 finally 已将 running 置 false，但进度条要保留 success
+  // 终态，直到下一次 run reset，因此不能复用 running。
+  const [runPhase, setRunPhase] = useState<RunPhase>("idle");
+  const [queuePosition, setQueuePosition] = useState<number | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+
+  // 当前正在运行的作业 id（来自 /execute 的 queued job_id），「停止当前实验」只针对它。
+  // 用 state 驱动按钮启用态，用 ref 供异步闭包读取，避免快照拿到旧值。
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
+  const currentJobIdRef = useRef<string | null>(null);
+  const [stopRequested, setStopRequested] = useState(false);
+  const stopRequestedRef = useRef(false);
+
+  // 逐点实时出图：由 currentJobId 驱动的 since 轮询，supported 三态由后端声明。
+  const [livePoints, setLivePoints] = useState<QuantumJobPoint[]>([]);
+  const [liveSupported, setLiveSupported] = useState<boolean | null>(null);
+  const [liveDone, setLiveDone] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const liveSinceRef = useRef<string | number | null>(null);
+  const livePointsRef = useRef<QuantumJobPoint[]>([]);
+  const seenSeqRef = useRef<Set<number>>(new Set());
+
+  // 当前实验描述（用于找同比特/同实验的更早 run 做执行前/后对比）
+  const [lastRunMeta, setLastRunMeta] = useState<{
+    qubit: string; fn: string; label: string; at: number;
+  } | null>(null);
+  const [comparePrevious, setComparePrevious] = useState<{
+    label: string; metrics: Record<string, number | string>;
+  } | null>(null);
+
+  // 完整 session 路径数组（vendor/fitdata 出图要 ["", <group>, <session>, ...]），
+  // 跟随 SessionManager 的切换事件 / localStorage 默认值 / listQubits 返回值更新。
+  const sessionPathRef = useRef<string[]>([]);
 
   // Offline mode state
   const [quantumMode, setQuantumMode] = useState<"online" | "offline" | "auto">("auto");
@@ -232,6 +364,33 @@ export default function Dashboard() {
   // UI state
   const [activeTab, setActiveTab] = useState<Tab>("experiments");
 
+  // L2 设置聚合浮层 / 高级命令面板
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  // 当前 session（状态条 L3 用）；跟随 CompactSessionManager 的切换事件
+  const [currentSession, setCurrentSession] = useState<string>("Root");
+  useEffect(() => {
+    const applyPath = (path: string[]) => {
+      if (!Array.isArray(path) || path.length === 0) return;
+      sessionPathRef.current = path;
+      setCurrentSession(path[path.length - 1]);
+    };
+    const readSaved = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.defaultSession);
+        if (raw) applyPath(JSON.parse(raw) as string[]);
+      } catch { /* ignore */ }
+    };
+    readSaved();
+    const onSessionChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ path?: string[] }>).detail;
+      if (detail?.path) applyPath(detail.path);
+    };
+    window.addEventListener("qmclaw:session-changed", onSessionChanged);
+    return () => window.removeEventListener("qmclaw:session-changed", onSessionChanged);
+  }, []);
+
   // ── 视口 / 窄侧栏适配 ────────────────────────────────────────────────────
   // 宽屏：220px | 1fr | 280px 三栏（不变）
   // 紧凑(≤900)：180px | 1fr，右侧栏转抽屉
@@ -252,6 +411,7 @@ export default function Dashboard() {
       if (e.key === "Escape") {
         setLeftDrawerOpen(false);
         setRightDrawerOpen(false);
+        setSettingsOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -261,6 +421,13 @@ export default function Dashboard() {
   const [logs, setLogs] = useState<string[]>([]);
   const [plotUrl, setPlotUrl] = useState<string | null>(null);
   const [plotLoading, setPlotLoading] = useState(false);
+  // 历史 run 流程图（workflow tab：点侧栏一条 run → 画它的 QWF 节点连接图）
+  const [selectedRun, setSelectedRun] = useState<Record<string, unknown> | null>(null);
+  const [selectedRunCanvas, setSelectedRunCanvas] = useState<Record<string, unknown> | null>(null);
+  const [selectedRunName, setSelectedRunName] = useState("");
+  const [selectedRunId, setSelectedRunId] = useState("");
+  // t5：运行画布 A → 模板库 B 的「收纳为模板」弹窗
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<{
     success: boolean;
     stdout?: string;
@@ -268,13 +435,26 @@ export default function Dashboard() {
     metrics?: Record<string, number | string>;
     error?: string;
   } | null>(null);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [plotModified, setPlotModified] = useState(false);
 
   // Command states for collapsible commands
   const [currentRunCommand, setCurrentRunCommand] = useState<string>("");
   const [currentPlotCommand, setCurrentPlotCommand] = useState<string>("");
   const [currentAnalyzeCommand, setCurrentAnalyzeCommand] = useState<string>("");
+
+  // 实验参数面板（14 个单比特实验）：当前值 + 常用值，均由 ExpParamsPanel 落 localStorage。
+  // 参数值变化时同步刷新 currentRunCommand，让高级命令框与一键链路拿到同一份代码。
+  const [expParamValues, setExpParamValues] = useState<Record<string, string>>({});
+  // 每次成功运行后递增，驱动参数面板重新读取常用值小按钮
+  const [expParamRefresh, setExpParamRefresh] = useState(0);
+  // 普通函数（非 useCallback）：每次渲染拿到最新的 selectedExp/selectedQubit，
+  // 避免切换实验/比特后闭包仍是旧值。ExpParamsPanel 的 effect 未把 onChange 列入依赖，
+  // 因此引用变化不会触发重复水合。校验错误由面板内联展示，运行入口再独立拦一次。
+  const handleExpParamsChange = (values: Record<string, string>, _error: string | null) => {
+    setExpParamValues(values);
+    if (isParamExperiment(selectedExp)) {
+      setCurrentRunCommand(buildExpCommand(selectedExp, values, selectedQubit));
+    }
+  };
 
   // Command running states
   const [isRunningCommand, setIsRunningCommand] = useState(false);
@@ -287,6 +467,8 @@ export default function Dashboard() {
   const [isSavingAnalyze, setIsSavingAnalyze] = useState(false);
 
   const [autoAnalyze, setAutoAnalyze] = useState<boolean>(true);
+  // t9：是否更新参数（默认关）——仅在勾选且 run 成功时才经服务端回写端点尝试回写；闸门仍由服务端控制。
+  const [autoWriteback, setAutoWriteback] = useState<boolean>(false);
   // Plot analysis state
   const [plotAnalysisOutput, setPlotAnalysisOutput] = useState<string | null>(null);
   const [llmSummary, setLlmSummary] = useState<string | null>(null);
@@ -306,6 +488,20 @@ export default function Dashboard() {
     setLogs((prev) => [...prev.slice(-120), "[" + ts + "] " + msg]);
   }, []);
 
+  /** t9：不勾选则完全不调端点；勾选后未真写（闸门关/影子/高风险）如实记录。 */
+  const maybeAutoWriteback = useCallback(
+    async (result: ExperimentRunResult) => {
+      if (!autoWriteback) return;
+      const report = await runAutoWriteback({
+        qubit: selectedQubit,
+        datasets: result.dataset_ids || [],
+        runId: result.run_id,
+      });
+      addLog(report.message, report.warn);
+    },
+    [autoWriteback, selectedQubit, addLog]
+  );
+
   // Load qubits from backend when session changes
   const loadQubits = useCallback(async () => {
     try {
@@ -314,6 +510,10 @@ export default function Dashboard() {
         sessionPath: string[];
         source?: string;
       };
+      // 后端给的完整 session 路径是 vendor/fitdata 出图的权威来源
+      if (result.sessionPath && result.sessionPath.length > 0) {
+        sessionPathRef.current = result.sessionPath;
+      }
       if (result.qubits && result.qubits.length > 0) {
         const qubitNames = result.qubits.map(q => q.name);
         setQubits(qubitNames);
@@ -401,7 +601,6 @@ export default function Dashboard() {
     setPlotUrl(null);
     setPlotLoading(true);
     setAnalysisResult(null);
-    setAnalysisError(null);
     setPlotAnalysisOutput(null);
     setLlmSummary(null);
 
@@ -464,12 +663,24 @@ export default function Dashboard() {
       if (detail.image) {
         // Image is already in the event, display directly
         setPlotUrl(detail.image);
-        addLog(`✅ Plotted offline dataset: ${detail.dataset_id}`);
+        addLog(`✅ 出图完成：${detail.dataset_id}`);
       }
     };
     window.addEventListener("dataset:plot-offline", handler);
     return () => window.removeEventListener("dataset:plot-offline", handler);
   }, []);
+
+  // 出图失败时把原因写到日志区（后端 502 / 厂商拟合不可用等；以前只 console.error 用户看不见）
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { dataset_id?: string; message?: string };
+      setPlotLoading(false);
+      const who = detail.dataset_id ? `（${detail.dataset_id}）` : "";
+      addLog(`❌ 出图失败${who}：${detail.message || "未知错误"}`, true);
+    };
+    window.addEventListener("dataset:plot-error", handler);
+    return () => window.removeEventListener("dataset:plot-error", handler);
+  }, [addLog]);
 
   // Listen for "open variant generator" event from JobsPanel
   useEffect(() => {
@@ -517,6 +728,11 @@ export default function Dashboard() {
   // 否则优先用配置里的 defaultCommand（带扫参），最后才退回 fn({qubit})
   // 注意：一律不带 do_plot —— 服务端画图会拉起 GUI 卡死进程，画图走 analysis 的 /plot
   const buildRunCommand = (exp: ExpType) => {
+    // 有参数面板的实验：一律用参数框里的值拼代码，确保「改了真正生效」。
+    // 只在面板已水合（expParamValues 非空）时才覆盖，避免 SSR/首帧拿到空值。
+    if (isParamExperiment(exp) && Object.keys(expParamValues).length > 0) {
+      return buildExpCommand(exp, expParamValues, selectedQubit);
+    }
     const manual = exp === selectedExp ? currentRunCommand : "";
     const raw =
       manual ||
@@ -555,11 +771,14 @@ export default function Dashboard() {
     piamp: "sq.piamp",
     xeb: "sq.xeb",
     s21_dis: "sq.s21_dis",
-    allxy: "sq.allxy",
-    single_shot: "sq.single_shot",
-    pulsed_spec: "sq.pulsed_spec",
-    swap: "sq.swap",
-    drag_calibrate: "sq.drag_calibrate",
+    pulsed_spec: "sq.spectroscopy_iq",
+    iqcenter: "sq.iqcenter",
+    pidf: "sq.pidf",
+    ramsey_t2: "sq.ramsey_t2",
+    spinecho_t2: "sq.spinecho_t2",
+    s21_power2d: "sq.s21_power2d",
+    s21_zpa2d: "sq.s21_zpa2d",
+    pulse_shape: "sq.pulse_shape",
   };
 
   // Experiment descriptions (shown when selected)
@@ -572,17 +791,153 @@ export default function Dashboard() {
     piamp: "Pi Pulse Amplitude — calibrate π-pulse amplitude for X gate via Rabi oscillation",
     xeb: "Cross-entropy benchmarking — measure single-qubit gate fidelity (target >99%)",
     s21_dis: "S21 Dispersive Shift — measure cavity transmission shift vs qubit state",
-    allxy: "AllXY — characterize all 21 gate error combinations (target >99%)",
-    single_shot: "Single-shot fidelity — measure qubit readout fidelity in single-shot regime",
     pulsed_spec: "Pulsed spectroscopy — qubit spectroscopy with pump pulse for higher SNR",
-    swap: "SWAP characterization — characterize SWAP gate for two-qubit operations",
-    drag_calibrate: "DRAG calibration — optimize DRAG coefficient for leakage suppression",
+    iqcenter: "IQ Center — calibrate the IQ readout center",
+    pidf: "Pi Pulse Fine — fine calibration of pi-pulse amplitude",
+    ramsey_t2: "Ramsey T2 — measure T2 dephasing time with Ramsey sequence",
+    spinecho_t2: "Spin Echo T2 — measure T2 echo time with spin-echo sequence",
+    s21_power2d: "S21 Power 2D — 2D scan of S21 versus drive power and frequency",
+    s21_zpa2d: "S21 ZPA 2D — 2D scan of S21 versus z-pulse amplitude and frequency",
+    pulse_shape: "Pulse Shape — characterize and tune pulse shape",
   };
 
-  const runExperiment = async (exp: ExpType, plotCmd?: string) => {
-    if (running) return;
+  /**
+   * 把 stdout 里的 QMCLAW_ANALYSIS(/_ERROR) 落到 analysisResult，返回是否成功解析。
+   * runExperiment / runCustom 共用，避免一键链路拿不到分析输出。
+   */
+  const applyAnalysisFromStdout = (stdout: string): boolean => {
+    const analysisMatch = stdout.match(/QMCLAW_ANALYSIS:(.+)/);
+    let parsed = false;
+    if (analysisMatch) {
+      try {
+        const analysis = JSON.parse(analysisMatch[1]);
+        setAnalysisResult({ success: true, stdout: analysis });
+        addLog("📊 Analysis: " + JSON.stringify(analysis).slice(0, 100) + "...");
+      } catch {
+        setAnalysisResult({ success: true, stdout: analysisMatch[1] });
+        addLog("📊 Analysis: " + analysisMatch[1].slice(0, 100) + "...");
+      }
+      parsed = true;
+    }
+    const analysisErrorMatch = stdout.match(/QMCLAW_ANALYSIS_ERROR:(.+)/);
+    if (analysisErrorMatch) {
+      setAnalysisResult({ success: false, error: analysisErrorMatch[1] });
+      addLog("⚠️ Analysis error: " + analysisErrorMatch[1], true);
+    }
+    return parsed;
+  };
+
+  /** 记录当前作业的 job_id；停止按钮只针对它，绝不按服务进程 kill。 */
+  const rememberJob = (jobId: string) => {
+    if (!jobId) return;
+    currentJobIdRef.current = jobId;
+    setCurrentJobId(jobId);
+    stopRequestedRef.current = false;
+    setStopRequested(false);
+    // 新作业：清空逐点缓存，since 归零，等待后端声明能力
+    setLivePoints([]);
+    livePointsRef.current = [];
+    seenSeqRef.current = new Set();
+    liveSinceRef.current = null;
+    setLiveSupported(null);
+    setLiveDone(false);
+    setLiveError(null);
+  };
+
+  /**
+   * 找同比特、同实验 fn 的最近一次更早 run，作为执行前对比基线。
+   * 优先用 /api/quantum/jobs 列表（后端有 run_id/status/result），
+   * 没有则留空——绝不伪造对比值。
+   */
+  const findPreviousRun = useCallback(async (qubit: string, fn: string, currentJobId: string) => {
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:3002"}/api/quantum/jobs?limit=50`);
+      if (!res.ok) return;
+      const payload = await res.json() as { jobs?: Array<Record<string, unknown>> };
+      const jobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+      const matches = jobs.filter((j) => {
+        if (String(j.job_id ?? "") === currentJobId) return false;
+        const status = String(j.status ?? "");
+        if (!["success", "completed"].includes(status)) return false;
+        const context = (j.result && typeof j.result === "object" ? j.result : {}) as Record<string, unknown>;
+        const jQubit = String(context.qubit ?? j.qubit ?? "");
+        const jFn = String(context.fn ?? j.fn ?? context.experiment ?? "");
+        return (!qubit || jQubit === qubit) && (!fn || jFn === fn);
+      });
+      if (matches.length === 0) {
+        setComparePrevious(null);
+        return;
+      }
+      // 列表按时间倒序：第一条即最近一次更早 run；取详情里的 metrics
+      const prev = matches[0];
+      const inner = (prev.result && typeof prev.result === "object" ? prev.result : {}) as Record<string, unknown>;
+      const metrics = (inner.metrics ?? prev.metrics) as Record<string, number | string> | undefined;
+      if (!metrics || typeof metrics !== "object") {
+        setComparePrevious(null);
+        return;
+      }
+      setComparePrevious({
+        label: `run ${String(prev.run_id ?? prev.job_id ?? "").slice(0, 12)} @ ${String(prev.finished_at ?? "")}`,
+        metrics,
+      });
+    } catch {
+      setComparePrevious(null);
+    }
+  }, []);
+
+  // 逐点轮询：只在有 currentJobId 且作业尚未结束时请求；done=true 后停止，不空转。
+  useEffect(() => {
+    if (!currentJobId || liveDone) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      const points = await getQuantumJobPoints(currentJobId, liveSinceRef.current);
+      if (cancelled) return;
+      if (points) {
+        setLiveSupported(points.supported);
+        setLiveDone(points.done);
+        setLiveError(null);
+        if (points.points.length) {
+          const fresh = points.points.filter((p) => !seenSeqRef.current.has(p.seq));
+          if (fresh.length) {
+            for (const p of fresh) seenSeqRef.current.add(p.seq);
+            const merged = [...livePointsRef.current, ...fresh].sort((a, b) => a.seq - b.seq);
+            livePointsRef.current = merged;
+            setLivePoints(merged);
+            // since 用最后一个点的 t；后端接受 ISO 或毫秒，原样回传避免时区歧义
+            liveSinceRef.current = fresh[fresh.length - 1].t;
+          }
+        }
+      } else {
+        setLiveError("端点暂不可用（后端尚未实现或网络中断）");
+      }
+      if (!points?.done) timer = setTimeout(tick, 1200);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [currentJobId, liveDone]);
+
+  const runExperiment = async (exp: ExpType, plotCmd?: string): Promise<ExperimentRunResult> => {
+    if (running) {
+      return { success: false, dataset_ids: [], task_id: "", job_id: "", status: "busy", stdout: "", stderr: "", error: "A task is already running" };
+    }
+    // 参数面板校验：t1 的 delay/zpa 留空会隐式展开成 3216 点导致超时 stuck，前端先拦。
+    if (isParamExperiment(exp)) {
+      const err = validateExpParams(exp, expParamValues);
+      if (err) {
+        addLog("⛔ " + err, true);
+        setRunPhase("error");
+        return { success: false, dataset_ids: [], task_id: "", job_id: "", status: "error", stdout: "", stderr: "", error: err };
+      }
+    }
     setRunning(true);
     setIsRunningCommand(true);
+    // 每次 run 先重置进度条到"已开始"（onProgress 拿到 queued 会再改成排队）
+    setRunPhase("running");
+    setQueuePosition(null);
     // Run 按钮走的是这里，之前硬拼 "fn(qubit, do_plot=True)"，
     // 完全绕过了命令框和配置里的 defaultCommand（spectroscopy 因此丢 freq）
     const code = buildRunCommand(exp);
@@ -590,8 +945,16 @@ export default function Dashboard() {
     setPlotUrl(null);
     setPlotLoading(true);
     setAnalysisResult(null);
-    setAnalysisError(null);
     setLlmSummary(null);
+    currentJobIdRef.current = null;
+    setCurrentJobId(null);
+    setStopRequested(false);
+    setComparePrevious(null);
+    void findPreviousRun(selectedQubit, String(exp), "");
+
+    const failed = (error: string): ExperimentRunResult => ({
+      success: false, dataset_ids: [], task_id: "", job_id: "", status: "error", stdout: "", stderr: "", error,
+    });
 
     try {
       // 阶段 19：/execute 默认 producer 语义，客户端自动排队+轮询（这里只做进度提示）
@@ -599,9 +962,15 @@ export default function Dashboard() {
       const result = await api.runExperiment(code, {
         timeout: 300,
         onProgress: (job) => {
+          // 拿到 queued 的 job_id 就记下来，一键链路/停止按钮都用同一个 id
+          if (job.job_id) rememberJob(job.job_id);
+          // 进度条：queue_position 与 status 分两路，互不打架。
+          const pos = typeof job.queue_position === "number" ? job.queue_position : null;
+          setQueuePosition(job.status === "queued" ? pos : null);
+          setRunPhase(runPhaseFromStatus(job.status));
           const phase =
             job.status === "queued"
-              ? `queued${job.queue_position ? ` #${job.queue_position}` : ""}`
+              ? `queued${pos ? ` #${pos}` : ""}`
               : job.status;
           if (phase !== lastPhase) {
             lastPhase = phase;
@@ -609,74 +978,47 @@ export default function Dashboard() {
           }
         },
       });
+      // 同步路径 / execute 回包也带 job_id，补记一次（onProgress 不一定触发）
+      if (result.job_id) rememberJob(result.job_id);
       setTaskId(result.task_id);
+      addLog("Task: " + result.task_id.slice(0, 12) + "...");
 
       // Check for offline mode error
       if (result.status === "offline") {
+        setRunPhase("error");
         addLog("⚠️ Offline mode: " + (result.error || "Cannot execute experiment"), true);
-        setRunning(false);
-        setIsRunningCommand(false);
-        setPlotLoading(false);
-        return;
+        return { ...result, success: false };
       }
 
       // Handle offline simulation results
       if (result.status === "offline_simulated") {
+        setRunPhase("success");
         addLog("🔬 [OFFLINE SIM] " + exp + " on " + selectedQubit);
         addLog("   " + (result.stdout || "").split("\n")[0]);
-
-        // Parse analysis from stdout
-        const analysisMatch = (result.stdout || "").match(/QMCLAW_ANALYSIS:(.+)/);
-        if (analysisMatch) {
-          try {
-            const analysis = JSON.parse(analysisMatch[1]);
-            setAnalysisResult({ success: true, stdout: analysis });
-            addLog("📊 Analysis: " + JSON.stringify(analysis).slice(0, 100) + "...");
-          } catch {
-            setAnalysisResult({ success: true, stdout: analysisMatch[1] });
-            addLog("📊 Analysis: " + analysisMatch[1].slice(0, 100) + "...");
-          }
-        }
-
-        // Show plot if available
+        applyAnalysisFromStdout(result.stdout);
         const actualResult = result.result as { plotPath?: string } | undefined;
         if (actualResult?.plotPath) {
           setPlotUrl(normalizePlotUrl(actualResult.plotPath));
           addLog("📊 Plot generated from historical data");
         }
-
-        setRunning(false);
-        setIsRunningCommand(false);
-        setPlotLoading(false);
-        return;
+        return { ...result, success: true };
       }
 
-      addLog("Task: " + result.task_id.slice(0, 12) + "...");
-
-      if (result.status === "success") {
+      if (result.status === "success" || result.status === "completed") {
+        setRunPhase("success");
         addLog("✅ Done (stdout " + (result.stdout?.length || 0) + " chars)");
         const snippet = (result.stdout || "").slice(-200).replace(/\n/g, " | ");
         addLog("  → " + snippet);
-        if (result.result && typeof result.result === 'object' && 'plotPath' in result.result) {
-          setPlotUrl(normalizePlotUrl(result.result.plotPath as string));
+        if (result.result && typeof result.result === "object" && "plotPath" in result.result) {
+          setPlotUrl(normalizePlotUrl((result.result as { plotPath?: string }).plotPath));
         }
-
-        // Parse analysis result from stdout
-        const analysisMatch = (result.stdout || "").match(/QMCLAW_ANALYSIS:(.+)/);
-        if (analysisMatch) {
-          try {
-            const analysis = JSON.parse(analysisMatch[1]);
-            setAnalysisResult({ success: true, stdout: analysis });
-            addLog("📊 Analysis: " + analysis.slice(0, 100) + "...");
-          } catch {
-            setAnalysisResult({ success: true, stdout: analysisMatch[1] });
-            addLog("📊 Analysis: " + analysisMatch[1].slice(0, 100) + "...");
-          }
-        }
-        const analysisErrorMatch = (result.stdout || "").match(/QMCLAW_ANALYSIS_ERROR:(.+)/);
-        if (analysisErrorMatch) {
-          setAnalysisResult({ success: false, error: analysisErrorMatch[1] });
-          addLog("⚠️ Analysis error: " + analysisErrorMatch[1], true);
+        applyAnalysisFromStdout(result.stdout);
+        addLog(`  📦 dataset_ids=[${result.dataset_ids.join(", ")}]`);
+        await maybeAutoWriteback(result);
+        // 记录本次参数组合到常用值（最多 5 组），并刷新面板小按钮
+        if (isParamExperiment(exp)) {
+          recordFreqValues(exp, expParamValues, loadAllFreqValues(exp));
+          setExpParamRefresh((v) => v + 1);
         }
 
         // Auto LLM summary if enabled
@@ -684,14 +1026,22 @@ export default function Dashboard() {
           addLog("🤖 Auto-generating AI summary...");
           handleAiSummary();
         }
+        return { ...result, success: true };
       } else if (result.status === "busy") {
+        setRunPhase("error");
         addLog("⏳ Service busy, another task is running", true);
+        return { ...result, success: false };
       } else {
+        setRunPhase(runPhaseFromStatus(result.status));
         addLog("❌ Failed: " + (result.error || result.status), true);
         if (result.stderr) addLog("  stderr: " + result.stderr.slice(0, 200), true);
+        return { ...result, success: false };
       }
     } catch (e: any) {
+      // 异常路径（含 stopRequested）：abandoned 保留停止语义，其余按失败。
+      setRunPhase(stopRequestedRef.current ? "abandoned" : "error");
       addLog("❌ " + e.message, true);
+      return failed(e.message || String(e));
     } finally {
       setRunning(false);
       setIsRunningCommand(false);
@@ -700,16 +1050,32 @@ export default function Dashboard() {
   };
 
   // ── Run custom command ────────────────────────────────────────────────
-  const runCustom = async (command: string, plotCmd?: string) => {
-    if (running) return;
+  const runCustom = async (command: string, plotCmd?: string): Promise<ExperimentRunResult> => {
+    if (running) {
+      return { success: false, dataset_ids: [], task_id: "", job_id: "", status: "busy", stdout: "", stderr: "", error: "A task is already running" };
+    }
     setRunning(true);
     setIsRunningCommand(true);
+    // 每次 run 先重置进度条到"已开始"（onProgress 拿到 queued 会再改成排队）
+    setRunPhase("running");
+    setQueuePosition(null);
     setPlotUrl(null);
     setPlotLoading(true);
     setAnalysisResult(null);
-    setAnalysisError(null);
     setLlmSummary(null);
+    currentJobIdRef.current = null;
+    setCurrentJobId(null);
+    stopRequestedRef.current = false;
+    setStopRequested(false);
+    setComparePrevious(null);
+    // 自定义命令：尝试从命令里抠出 fn 名作为对比基线
+    const fnMatch = command.match(/\b([a-zA-Z_]\w*)\s*\(/);
+    void findPreviousRun(selectedQubit, fnMatch?.[1] || "", "");
     addLog("▶ Custom: " + command.slice(0, 60) + "...");
+
+    const failed = (error: string): ExperimentRunResult => ({
+      success: false, dataset_ids: [], task_id: "", job_id: "", status: "error", stdout: "", stderr: "", error,
+    });
 
     try {
       // 阶段 19：自定义命令同样走 producer 语义 + 客户端轮询
@@ -717,9 +1083,14 @@ export default function Dashboard() {
       const result = await api.runExperiment(command, {
         timeout: 300,
         onProgress: (job) => {
+          if (job.job_id) rememberJob(job.job_id);
+          // 进度条：queue_position 与 status 分两路，互不打架。
+          const pos = typeof job.queue_position === "number" ? job.queue_position : null;
+          setQueuePosition(job.status === "queued" ? pos : null);
+          setRunPhase(runPhaseFromStatus(job.status));
           const phase =
             job.status === "queued"
-              ? `queued${job.queue_position ? ` #${job.queue_position}` : ""}`
+              ? `queued${pos ? ` #${pos}` : ""}`
               : job.status;
           if (phase !== lastPhase) {
             lastPhase = phase;
@@ -727,33 +1098,25 @@ export default function Dashboard() {
           }
         },
       });
+      if (result.job_id) rememberJob(result.job_id);
       setTaskId(result.task_id);
       addLog("Task: " + result.task_id.slice(0, 12) + "...");
 
-      if (result.status === "success") {
+      if (result.status === "success" || result.status === "completed") {
+        setRunPhase("success");
         addLog("✅ Done (stdout " + (result.stdout?.length || 0) + " chars)");
         const snippet = (result.stdout || "").slice(-200).replace(/\n/g, " | ");
         addLog("  → " + snippet);
-        if (result.result && typeof result.result === 'object' && 'plotPath' in result.result) {
-          setPlotUrl(normalizePlotUrl(result.result.plotPath as string));
+        if (result.result && typeof result.result === "object" && "plotPath" in result.result) {
+          setPlotUrl(normalizePlotUrl((result.result as { plotPath?: string }).plotPath));
         }
-
-        // Parse analysis result from stdout
-        const analysisMatch = (result.stdout || "").match(/QMCLAW_ANALYSIS:(.+)/);
-        if (analysisMatch) {
-          try {
-            const analysis = JSON.parse(analysisMatch[1]);
-            setAnalysisResult({ success: true, stdout: analysis });
-            addLog("📊 Analysis: " + analysis.slice(0, 100) + "...");
-          } catch {
-            setAnalysisResult({ success: true, stdout: analysisMatch[1] });
-            addLog("📊 Analysis: " + analysisMatch[1].slice(0, 100) + "...");
-          }
-        }
-        const analysisErrorMatch = (result.stdout || "").match(/QMCLAW_ANALYSIS_ERROR:(.+)/);
-        if (analysisErrorMatch) {
-          setAnalysisResult({ success: false, error: analysisErrorMatch[1] });
-          addLog("⚠️ Analysis error: " + analysisErrorMatch[1], true);
+        applyAnalysisFromStdout(result.stdout);
+        addLog(`  📦 dataset_ids=[${result.dataset_ids.join(", ")}]`);
+        await maybeAutoWriteback(result);
+        // 自定义命令成功也记一次参数组合（若当前实验有参数面板）
+        if (isParamExperiment(selectedExp)) {
+          recordFreqValues(selectedExp, expParamValues, loadAllFreqValues(selectedExp));
+          setExpParamRefresh((v) => v + 1);
         }
 
         // Auto LLM summary if enabled
@@ -761,14 +1124,22 @@ export default function Dashboard() {
           addLog("🤖 Auto-generating AI summary...");
           handleAiSummary();
         }
+        return { ...result, success: true };
       } else if (result.status === "busy") {
+        setRunPhase("error");
         addLog("⏳ Service busy, another task is running", true);
+        return { ...result, success: false };
       } else {
+        setRunPhase(runPhaseFromStatus(result.status));
         addLog("❌ Failed: " + (result.error || result.status), true);
         if (result.stderr) addLog("  stderr: " + result.stderr.slice(0, 200), true);
+        return { ...result, success: false };
       }
     } catch (e: any) {
+      // 异常路径（含 stopRequested）：abandoned 保留停止语义，其余按失败。
+      setRunPhase(stopRequestedRef.current ? "abandoned" : "error");
       addLog("❌ " + e.message, true);
+      return failed(e.message || String(e));
     } finally {
       setRunning(false);
       setIsRunningCommand(false);
@@ -784,7 +1155,6 @@ export default function Dashboard() {
     setPlotUrl(null);
     setPlotLoading(true);
     setAnalysisResult(null);
-    setAnalysisError(null);
     setPlotAnalysisOutput(null);
     setLlmSummary(null);
     addLog("📈 Plotting with custom command...");
@@ -911,222 +1281,342 @@ export default function Dashboard() {
     }
   };
 
-  // ── Execute All: Run command → Plot → Analyze ───────────────────────────
+  // ── Execute All: Run → Plot → Analyze（三阶段各自独立判定）──────────────
+  // 关键修复：不再读本次点击闭包里的 plotUrl / running（runExperiment 内部
+  // setPlotUrl(null) 后异步回填，闭包快照永远是旧的），改用 runExperiment 的
+  // 结构化返回值里的 dataset_ids；绘图走厂商 fitdata 桥，不再走 /sessions/plot。
   const handleExecuteAll = async () => {
     if (running) {
       addLog("⚠️ A task is already running", true);
       return;
     }
 
-    // First run the experiment command
-    addLog("▶ Execute All: Running experiment...");
-    await runExperiment(selectedExp);
+    // ── 阶段 1/3：运行 ──────────────────────────────────────────────────
+    addLog("▶ [1/3] Execute All: 运行实验...");
+    const runResult = await runExperiment(selectedExp);
+    if (!runResult.success) {
+      addLog(`❌ [1/3] 运行失败（${runResult.status || runResult.error || "unknown"}），跳过绘图/分析`, true);
+      return;
+    }
+    addLog(`✅ [1/3] 运行完成，dataset_ids=[${runResult.dataset_ids.join(", ")}]`);
 
-    // After experiment completes, run plot command
-    if (!running && plotUrl) {
-      addLog("▶ Execute All: Running plot...");
-      await handlePlot(currentPlotCommand);
-
-      // After plot completes, run analysis command
-      if (!running && currentAnalyzeCommand) {
-        addLog("▶ Execute All: Running analysis...");
-        const result = await api.runAnalysis(currentAnalyzeCommand, selectedExp);
-        if (result.success) {
-          setAnalysisResult({
-            success: true,
-            stdout: result.stdout,
-            metrics: result.metrics,
-          });
-          addLog("✅ Execute All: Complete!");
+    // ── 阶段 2/3：绘图（最新 dataset，vendor/fitdata 桥）─────────────────
+    addLog("▶ [2/3] Execute All: 绘图（vendor/fitdata）...");
+    const datasetNum = runResult.dataset_ids.length
+      ? Math.max(...runResult.dataset_ids)
+      : undefined;
+    if (datasetNum === undefined) {
+      addLog("⚠️ [2/3] 本次运行未产出 dataset 序号，跳过绘图", true);
+    } else {
+      // session_path 一律取当前页面 state：SessionManager 切换事件 / localStorage / listQubits。
+      // 不写死个人路径；与 JobsPanel.tsx 的出图口径一致（"" + 会话目录分段）。
+      const rawPath = sessionPathRef.current.length
+        ? sessionPathRef.current
+        : [currentSession].filter(Boolean);
+      const sessionPath = ["", ...rawPath.map((s) => String(s).trim()).filter(Boolean)];
+      setPlotUrl(null);
+      setPlotLoading(true);
+      try {
+        const res = await api.plotVendorFitdata({
+          dataset_num: datasetNum,
+          session_path: sessionPath,
+        }) as {
+          success?: boolean;
+          image?: string;
+          image_url?: string;
+          error?: string;
+          dataset_name?: string;
+        };
+        if (res?.success && (res.image || res.image_url)) {
+          const img = res.image || normalizePlotUrl(res.image_url || "") || "";
+          setPlotUrl(img);
+          addLog(`✅ [2/3] 绘图完成（dataset ${datasetNum}）：${res.dataset_name || img}`);
         } else {
-          setAnalysisResult({
-            success: false,
-            error: result.error || "Unknown error",
-          });
-          addLog("❌ Execute All: Analysis failed", true);
+          addLog(`❌ [2/3] 绘图失败：${res?.error || "接口未返回图像"}`, true);
         }
+      } catch (e: any) {
+        addLog(`❌ [2/3] 绘图失败：${e.message || String(e)}`, true);
+      } finally {
+        setPlotLoading(false);
       }
+    }
+
+    // ── 阶段 3/3：分析（独立于绘图，绘图失败也继续）───────────────────────
+    if (!currentAnalyzeCommand) {
+      addLog("⏭ [3/3] 未配置分析命令，跳过分析");
+      return;
+    }
+    addLog("▶ [3/3] Execute All: 分析...");
+    setIsRunningAnalyze(true);
+    try {
+      const result = await api.runAnalysis(currentAnalyzeCommand, selectedExp);
+      if (result.success) {
+        setAnalysisResult({
+          success: true,
+          stdout: result.stdout,
+          metrics: result.metrics,
+        });
+        addLog("✅ [3/3] 分析完成");
+        addLog("✅ Execute All: Complete!");
+      } else {
+        setAnalysisResult({
+          success: false,
+          error: result.error || "Unknown error",
+        });
+        addLog(`❌ [3/3] 分析失败：${result.error || "Unknown error"}`, true);
+      }
+    } catch (e: any) {
+      addLog(`❌ [3/3] 分析失败：${e.message || String(e)}`, true);
+    } finally {
+      setIsRunningAnalyze(false);
     }
   };
 
-  const expButtons: ExpType[] = ["spectroscopy", "s21", "iqraw", "t1", "ramsey", "piamp", "xeb", "s21_dis", "allxy", "single_shot", "pulsed_spec", "swap", "drag_calibrate"];
+  /** 停止当前用户发起的那一个作业（只针对 currentJobId，绝不按服务进程 kill）。 */
+  const handleStopCurrent = async () => {
+    const jobId = currentJobIdRef.current;
+    if (!jobId) {
+      addLog("⚠️ 没有正在运行的作业可停止", true);
+      return;
+    }
+    // 优先走 /stop（能真正打断 running），失败回退 /abandon（兼容旧网关）。
+    const stopped = await stopQuantumJob(jobId);
+    let ok = stopped.ok;
+    if (ok) {
+      addLog(`🛑 /stop 已受理（${jobId}）${stopped.message ? `：${stopped.message}` : ""}`);
+    } else {
+      addLog("⚠️ /stop 不可用，回退 /abandon 打停止标记", true);
+      ok = await abandonQuantumJob(jobId);
+    }
+    if (ok) {
+      stopRequestedRef.current = true;
+      setStopRequested(true);
+      // 停止已请求：进度条立刻显示"已请求停止"，不等轮询终态。
+      setRunPhase("abandoned");
+      setLiveDone(true);
+      addLog(`🛑 已请求停止该作业（${jobId}）；running 中的真机实验可能仍会运行至当前序列结束，硬件状态请以仪器为准`);
+    } else {
+      addLog(`❌ 停止作业请求失败（${jobId}）`, true);
+    }
+  };
 
-  // ── 工具组（宽屏放 header，窄屏/紧凑屏放进右侧抽屉）────────────────────
+  const expButtons: ExpType[] = ["spectroscopy", "s21", "iqraw", "t1", "ramsey", "piamp", "xeb", "s21_dis", "pulsed_spec", "iqcenter", "pidf", "ramsey_t2", "spinecho_t2", "s21_power2d", "s21_zpa2d", "pulse_shape"];
+
+  // ── Mode 下拉：保持原调用路径与参数（online 只报错，不拿模拟冒充实测）──
+  const modeSelect = (
+    <select
+      value={quantumMode}
+      onChange={async (e) => {
+        const newMode = e.target.value as "online" | "offline" | "auto";
+        setQuantumMode(newMode);
+        try {
+          await api.quantumMode(newMode);
+          addLog(`Mode changed to: ${newMode}`);
+        } catch (err: any) {
+          addLog(`Failed to change mode: ${err.message}`, true);
+        }
+      }}
+      className="qmws-select"
+      data-mode={quantumMode}
+      title={offlineAvailable ? "Offline data available" : "Enable offline mode"}
+    >
+      <option value="auto">🔄 Auto</option>
+      <option value="online">🌐 Online</option>
+      <option value="offline">📦 Offline {offlineAvailable ? "✓" : ""}</option>
+    </select>
+  );
+
+  // 当前生效的实验后端徽标：真机绿 / qiskit 或 offline_sim 黄，常驻 L1，不并入状态条。
+  const backendBadge = backendInfo?.active ? (
+    <span
+      className="qmws-status-pill qmws-backend-badge"
+      data-state={backendInfo.hardware ? "ok" : "warn"}
+      style={{ color: backendInfo.hardware ? "var(--qm-ok)" : "var(--qm-warn)" }}
+      title={
+        backendInfo.hardware
+          ? "当前使用真机（LabRAD）通道"
+          : `当前使用 ${backendInfo.active} 后端（不是真机）`
+      }
+    >
+      <span className="qmws-status-dot" aria-hidden="true" />
+      {backendInfo.hardware ? <><IconLiveLab size={12} /><span>真机</span></> : <><IconServiceManager size={12} /><span>{backendInfo.active}</span></>}
+    </span>
+  ) : null;
+
+  // L3 状态条：Express 健康 + 队列 chip（展开面板保留危险操作 confirm）+ 上下文
+  const statusBar = (
+    <div className="qmws-status-bar" data-qm-status-bar="true">
+      <span
+        className="qmws-status-pill"
+        data-state={serverOk ? "ok" : "fail"}
+        style={{ color: serverOk ? "var(--qm-ok)" : "var(--qm-err)" }}
+        title="Express server"
+      >
+        <span className="qmws-status-dot" aria-hidden="true" />
+        Express
+      </span>
+      <QueueStatusBadge />
+      <span className="qmws-status-context">
+        <span className="qmws-status-context-label">会话</span>
+        <span className="qmws-status-context-value">{currentSession}</span>
+      </span>
+      <span className="qmws-status-context">
+        <span className="qmws-status-context-label">比特</span>
+        <span className="qmws-status-context-value">{selectedQubit || "—"}</span>
+      </span>
+      <span className="qmws-status-context">
+        <span className="qmws-status-context-label">实验</span>
+        <span className="qmws-status-context-value">{selectedExp}</span>
+      </span>
+      {taskId && (
+        <span className="qmws-status-context">
+          <span className="qmws-status-context-label">taskId</span>
+          <span className="qmws-status-context-value">{taskId.slice(0, 8)}</span>
+        </span>
+      )}
+    </div>
+  );
+
+  // ── 工具组：L1 常驻（session + 后端徽标 + /control）+ L2 设置聚合 ──────────
   const toolItems = (
     <>
       <CompactSessionManager />
-      <span title="Express server" style={{ color: serverOk ? "#22c55e" : "#ef4444", fontSize: "0.75rem" }}>
-        Express {serverOk ? "✅" : "❌"}
-      </span>
-      {/* 硬件通道 / 任务队列 */}
-      <QueueStatusBadge />
-      {/* Offline mode selector */}
-      <select
-        value={quantumMode}
-        onChange={async (e) => {
-          const newMode = e.target.value as "online" | "offline" | "auto";
-          setQuantumMode(newMode);
-          try {
-            await api.quantumMode(newMode);
-            addLog(`Mode changed to: ${newMode}`);
-          } catch (err: any) {
-            addLog(`Failed to change mode: ${err.message}`, true);
-          }
-        }}
-        style={{
-          padding: "0.2rem 0.5rem",
-          background: quantumMode === "offline" ? "#92400e" : quantumMode === "online" ? "#1e40af" : "#374151",
-          border: "1px solid #4b5563",
-          borderRadius: "0.375rem",
-          color: "#e2e8f0",
-          cursor: "pointer",
-          fontSize: "0.7rem",
-          fontWeight: 600,
-        }}
-        title={offlineAvailable ? "Offline data available" : "Enable offline mode"}
-      >
-        <option value="auto">🔄 Auto</option>
-        <option value="online">🌐 Online</option>
-        <option value="offline">📦 Offline {offlineAvailable ? "✓" : ""}</option>
-      </select>
-      {/* Qiskit 模拟后端 button —— 与真机/离线并列的第三个后端 */}
-      <button
-        onClick={() => setShowQiskit(true)}
-        title="qiskit/Aer 本地模拟（无量纲结果，不打真机）"
-        style={{
-          padding: "0.25rem 0.6rem",
-          background: "#1e293b",
-          border: "1px solid #334155",
-          borderRadius: "0.375rem",
-          color: "#38bdf8",
-          cursor: "pointer",
-          fontSize: "0.7rem",
-          fontWeight: 600,
-        }}
-      >
-        ⚛️ Qiskit
-      </button>
-      {/* 当前生效的实验后端徽标：真机 / qiskit 模拟 / 离线回放。
-          演示机上没有真机，靠这个让看的人一眼知道跑的是模拟。 */}
-      {backendInfo?.active && (
-        <span
-          title={
-            backendInfo.hardware
-              ? "当前使用真机（LabRAD）通道"
-              : `当前使用 ${backendInfo.active} 后端（不是真机）`
-          }
-          style={{
-            padding: "0.25rem 0.5rem",
-            background: backendInfo.hardware ? "#064e3b" : "#78350f",
-            border: "1px solid #334155",
-            borderRadius: "0.375rem",
-            color: backendInfo.hardware ? "#6ee7b7" : "#fcd34d",
-            fontSize: "0.7rem",
-            fontWeight: 600,
-            whiteSpace: "nowrap",
-          }}
-        >
-          {backendInfo.hardware ? "🔌 真机" : `⚙️ ${backendInfo.active}`}
-        </span>
-      )}
-      {/* Model Registry button */}
-      <button
-        onClick={() => setShowModelRegistry(true)}
-        style={{
-          padding: "0.25rem 0.6rem",
-          background: "#1e293b",
-          border: "1px solid #334155",
-          borderRadius: "0.375rem",
-          color: "#38bdf8",
-          cursor: "pointer",
-          fontSize: "0.7rem",
-          fontWeight: 600,
-        }}
-      >
-        🤖 Models
-      </button>
-      {/* Experiment Configs button */}
-      <button
-        onClick={() => setShowExperimentConfigs(true)}
-        style={{
-          padding: "0.25rem 0.6rem",
-          background: "#1e293b",
-          border: "1px solid #334155",
-          borderRadius: "0.375rem",
-          color: "#38bdf8",
-          cursor: "pointer",
-          fontSize: "0.7rem",
-          fontWeight: 600,
-        }}
-      >
-        ⚙️ Exp Config
-      </button>
+      {backendBadge}
     </>
   );
 
-  // 宽屏：工具组直接跟在 tab 栏后面；窄屏/紧凑屏：收进右侧抽屉
+  const settingsButton = (
+    <button
+      className="qmws-btn qmws-settings-btn"
+      data-qm-settings-button="true"
+      aria-expanded={settingsOpen}
+      onClick={() => setSettingsOpen((v) => !v)}
+      title="设置：后端与运行 / 配置 / 外观"
+    >
+      ⚙ 设置
+    </button>
+  );
+
+  // 宽屏：L1 工具 + 设置按钮跟在 tab 栏后面；窄屏/紧凑屏：收进右侧抽屉
   const wideTools = isCompact || isNarrow ? null : (
     <div style={{ marginLeft: "auto", display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
       {toolItems}
+      {settingsButton}
     </div>
   );
 
-  // 窄屏/紧凑屏抽屉里的工具组
+  // 窄屏/紧凑屏抽屉里的工具组 + 设置按钮
   const drawerTools = isCompact || isNarrow ? (
-    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", padding: "0.5rem 0.75rem", borderBottom: "1px solid #1e293b" }}>
+    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", padding: "0.5rem 0.75rem", borderBottom: "1px solid var(--qm-border)" }}>
       {toolItems}
+      {settingsButton}
     </div>
+  ) : null;
+
+  // L2 设置浮层（fixed 定位，避免被 header/侧栏裁剪）
+  const settingsPopover = settingsOpen ? (
+    <>
+      <div className="qmws-settings-backdrop" onClick={() => setSettingsOpen(false)} aria-hidden />
+      <div className="qmws-settings-popover" data-qm-settings-popover="true" role="dialog" aria-label="设置">
+        <div className="qmws-settings-head">
+          <span>⚙ 设置</span>
+          <button className="qmws-icon-btn qmws-icon-btn-xs" title="关闭设置" aria-label="关闭设置" onClick={() => setSettingsOpen(false)}>✕</button>
+        </div>
+        <div className="qmws-settings-section">
+          <div className="qmws-settings-section-title">① 后端与运行</div>
+          <div className="qmws-settings-row">
+            <span className="qmws-settings-label">运行模式</span>
+            {modeSelect}
+          </div>
+          <div className="qmws-settings-row">
+            <span className="qmws-settings-label">Qiskit</span>
+            <button
+              onClick={() => { setShowQiskit(true); setSettingsOpen(false); }}
+              title="qiskit/Aer 本地模拟（无量纲结果，不打真机）"
+              className="qmws-btn"
+            >
+              ⚛️ Qiskit 模拟
+            </button>
+          </div>
+          <div className="qmws-settings-hint">模拟后端不打真机；真机执行仍走 /api/quantum/execute 写闸门。</div>
+        </div>
+        <div className="qmws-settings-section">
+          <div className="qmws-settings-section-title">② 配置</div>
+          <button
+            onClick={() => { setShowModelRegistry(true); setSettingsOpen(false); }}
+            className="qmws-btn qmws-settings-wide"
+          >
+            🤖 模型注册
+          </button>
+          <button
+            onClick={() => { setShowExperimentConfigs(true); setSettingsOpen(false); }}
+            className="qmws-btn qmws-settings-wide"
+          >
+            ⚙️ 实验配置
+          </button>
+        </div>
+        <div className="qmws-settings-section">
+          <div className="qmws-settings-section-title">③ 外观</div>
+          <div className="qmws-settings-row">
+            <span className="qmws-settings-label">主题</span>
+            <ThemeToggle compact />
+          </div>
+        </div>
+      </div>
+    </>
   ) : null;
 
   // ── Render ─────────────────────────────────────────────────────────────
   return (
-    <div className="qm-root" style={{ height: "100vh", background: "#0f172a", color: "#e2e8f0", fontFamily: "system-ui, sans-serif", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <div className="qm-root qmws-root">
 
-      {/* Header */}
-      <header style={{
-        padding: isNarrow ? "0.4rem 0.5rem" : "0.5rem 1rem",
-        borderBottom: "1px solid #1e293b",
-        display: "flex", alignItems: "center", gap: "0.5rem",
-        flexShrink: 0, flexWrap: "wrap",
-      }}>
+      {/* Header（瑞士风：3px 锚点色上边框 + 发丝线 + 直角） */}
+      <header className="qmws-header" style={{ padding: isNarrow ? "0.4rem 0.5rem" : "0.5rem 1rem" }}>
         {/* 窄屏：左抽屉开关 */}
         {isNarrow && (
           <button
             onClick={() => setLeftDrawerOpen((v) => !v)}
             title="展开/收起左侧栏"
             aria-label="展开或收起左侧栏"
-            style={{
-              padding: "0.15rem 0.45rem", fontSize: "1rem", lineHeight: 1.2,
-              background: "#1e293b", color: "#e2e8f0",
-              border: "1px solid #334155", borderRadius: "0.3rem", cursor: "pointer",
-            }}
+            className="qmws-icon-btn"
           >
             ☰
           </button>
         )}
-        <span style={{ fontSize: isNarrow ? "1rem" : "1.2rem", whiteSpace: "nowrap" }}>⚡ qmclaw</span>
+        <span className="qmws-brand">
+          <span className="qmws-brand-mark" aria-hidden="true">
+            <IconQmclawMark size={22} />
+          </span>
+          <span className="qmws-brand-text">
+            <span className="qmws-kicker">Quantum Measurement &amp; Control</span>
+            <span className="qmws-brand-title">qmclaw 工作台</span>
+          </span>
+        </span>
 
         {/* Tab bar - fixed at top；窄屏独占第二行并横向滚动 */}
         <div
-          className="qm-scroll-x"
+          className="qm-scroll-x qmws-tabstrip"
           style={{
-            display: "flex", gap: "0.25rem",
             marginLeft: isNarrow ? 0 : "1rem",
             order: isNarrow ? 2 : 0,
             flex: isNarrow ? "1 1 100%" : undefined,
-            minWidth: 0,
           }}
         >
-          {(["experiments", "workflow", "agent", "images", "hermes", "qca", "image_analysis"] as Tab[]).map((t) => (
-            <button key={t} onClick={() => setActiveTab(t)} style={{
-              padding: "0.3rem 0.75rem", borderRadius: "0.375rem", border: "none",
-              background: activeTab === t ? "#38bdf8" : "transparent",
-              color: activeTab === t ? "#0f172a" : "#94a3b8",
-              fontWeight: 600, cursor: "pointer", textTransform: "capitalize", fontSize: "0.8rem",
-            }}>
-              {t}
-            </button>
-          ))}
+          {(["experiments", "workflow", "agent", "images", "hermes", "qca", "image_analysis", "chips"] as Tab[]).map((t) => {
+            const TabIcon = TAB_ICONS[t];
+            return (
+              <button
+                key={t}
+                onClick={() => setActiveTab(t)}
+                className="qmws-tab"
+                data-active={activeTab === t}
+                title={`${t} · ${TAB_LABELS[t]}`}
+              >
+                <TabIcon size={13} />
+                <span>{t}</span>
+              </button>
+            );
+          })}
         </div>
 
         {wideTools}
@@ -1140,53 +1630,56 @@ export default function Dashboard() {
             style={{
               marginLeft: "auto",
               padding: "0.15rem 0.45rem", fontSize: "1rem", lineHeight: 1.2,
-              background: "#1e293b", color: "#e2e8f0",
-              border: "1px solid #334155", borderRadius: "0.3rem", cursor: "pointer",
+              background: "var(--qm-panel-2)", color: "var(--qm-text)",
+              border: "1px solid var(--qm-border-strong)", cursor: "pointer",
             }}
           >
-            ⚙
+            »
           </button>
         )}
 
-        {/* 主题切换 */}
-        <ThemeToggle compact={isNarrow} />
+        {/* 教程索引（/lessons → 各讲义的承载页，目前是 CZ 门交互实验课）
+            次级描边，不抢「控制台」主按钮的视觉；窄屏只留图标 */}
+        <Link
+          href="/lessons"
+          title="打开教程列表（CZ 门交互讲义 / 单比特标定讲义…）"
+          aria-label="打开教程列表"
+          className="qmws-btn"
+          data-testid="qmws-lesson-link"
+          style={{ padding: isNarrow ? "0.15rem 0.45rem" : "0.25rem 0.6rem" }}
+        >
+          <IconQwfFlow size={13} />
+          {!isNarrow && <span>教程</span>}
+        </Link>
 
         {/* 测控控制台（插件页 /control） */}
         <Link
           href="/control"
           title="打开测控控制台（状态机 / QWF 流程 / 实验动态）"
-          style={{
-            padding: isNarrow ? "0.15rem 0.45rem" : "0.25rem 0.6rem",
-            fontSize: isNarrow ? "1rem" : "0.8rem",
-            lineHeight: 1.2,
-            textDecoration: "none",
-            whiteSpace: "nowrap",
-            background: "#1e3a5f",
-            color: "#38bdf8",
-            border: "1px solid #38bdf8",
-            borderRadius: "0.3rem",
-          }}
+          className="qmws-btn qmws-btn-accent"
+          style={{ padding: isNarrow ? "0.15rem 0.45rem" : "0.25rem 0.6rem" }}
         >
-          {isNarrow ? "◱" : "◱ 控制台"}
+          <IconStateMachine size={13} />
+          {!isNarrow && <span>控制台</span>}
         </Link>
       </header>
 
+      {/* L3 状态条：Express + 队列 + 上下文（后端徽标不进状态条，保持 L1 常驻显著） */}
+      {statusBar}
+
       {/* Body */}
-      <div style={{
-        display: "grid",
+      <div className="qmws-body" style={{
         gridTemplateColumns: isNarrow
           ? "1fr"
           : isCompact
             ? "180px 1fr"
             : (activeTab === "hermes" ? "220px 1fr" : "220px 1fr 280px"),
-        flex: 1,
-        overflow: "hidden"
       }}>
 
         {/* ── Left sidebar: dynamic content based on active tab ── */}
-        <aside style={isNarrow
-          ? { ...drawerStyle("left", leftDrawerOpen), borderRight: "1px solid #1e293b" }
-          : { borderRight: "1px solid #1e293b", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <aside className="qmws-aside" style={isNarrow
+          ? { ...drawerStyle("left", leftDrawerOpen) }
+          : { display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
           {/* Tab-specific content (top area) */}
           {activeTab === "experiments" && (
@@ -1203,7 +1696,34 @@ export default function Dashboard() {
           {activeTab === "workflow" && (
             <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", padding: "0.5rem" }}>
               <WorkflowHistorySidebar
-                onSelectWorkflow={(id) => { console.log("Select workflow:", id); }}
+                currentWorkflowId={selectedRunId}
+                onSelectWorkflow={(id, raw) => {
+                  const rec = raw ?? null;
+                  setSelectedRun(rec);
+                  setSelectedRunCanvas(null);
+                  setSelectedRunId(String(id));
+                  const name =
+                    (rec && typeof rec.workflowName === "string" && rec.workflowName) ||
+                    (rec && typeof rec.workflowId === "string" && rec.workflowId) ||
+                    id;
+                  setSelectedRunName(String(name));
+                  addLog(`📊 载入历史运行：${name}`);
+                  // 画布拓扑来自 GET /api/workflows/:id（后端 ir_to_canvas 生成）；
+                  // 拿不到就让 QwfRunFlow 回退用 run.nodes / IR 步骤画。
+                  const wfId = rec && typeof rec.workflowId === "string" ? rec.workflowId : "";
+                  if (wfId) {
+                    api.getWorkflow(wfId)
+                      .then((data: unknown) => {
+                        const d = (data ?? {}) as Record<string, unknown>;
+                        const wf = (d.workflow ?? d) as Record<string, unknown>;
+                        const cv = (wf.canvas ?? d.canvas) as Record<string, unknown> | undefined;
+                        if (cv && Array.isArray(cv.nodes) && (cv.nodes as unknown[]).length > 0) {
+                          setSelectedRunCanvas(cv);
+                        }
+                      })
+                      .catch(() => { /* 画布拿不到不影响：组件会回退到 run.nodes */ });
+                  }
+                }}
               />
             </div>
           )}
@@ -1232,24 +1752,14 @@ export default function Dashboard() {
 
           {/* Compact Qubit selector (bottom, fixed height) - not for images/experiments/hermes tabs */}
           {activeTab !== "images" && activeTab !== "experiments" && activeTab !== "hermes" && (
-          <div style={{
-            borderTop: "1px solid #1e293b",
-            padding: "0.5rem",
-            background: "#0a0f1a",
-            flexShrink: 0,
-          }}>
+          <div className="qmws-aside-foot">
             {/* Qubit selector header with search */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.35rem" }}>
-              <span style={{ fontSize: "0.65rem", fontWeight: 600, color: "#475569", letterSpacing: "0.1em" }}>QUBIT</span>
+              <span className="qmws-kicker">Qubit</span>
               <button
                 onClick={loadQubits}
                 title="Reload qubits"
-                style={{
-                  padding: "0.1rem 0.3rem",
-                  background: "transparent", border: "1px solid #334155",
-                  borderRadius: "0.2rem", color: "#64748b", cursor: "pointer",
-                  fontSize: "0.55rem",
-                }}
+                className="qmws-icon-btn qmws-icon-btn-xs"
               >
                 ↻
               </button>
@@ -1259,34 +1769,21 @@ export default function Dashboard() {
             <input
               value={qubitSearch}
               onChange={(e) => setQubitSearch(e.target.value)}
-              placeholder="🔍 Search qubit..."
-              style={{
-                width: "100%", padding: "0.3rem 0.4rem", marginBottom: "0.35rem",
-                background: "#1e293b", color: "#e2e8f0",
-                border: "1px solid #334155", borderRadius: "0.25rem",
-                fontFamily: "monospace", fontSize: "0.7rem",
-                boxSizing: "border-box",
-              }}
+              placeholder="搜索比特…"
+              className="qmws-input"
+              style={{ width: "100%", marginBottom: "0.35rem" }}
             />
 
             {/* Selected qubit display */}
-            <div style={{
-              padding: "0.35rem 0.5rem", marginBottom: "0.35rem",
-              background: selectedQubit ? "#1e3a5f" : "#1e293b",
-              border: "1px solid", borderColor: selectedQubit ? "#38bdf8" : "#334155",
-              borderRadius: "0.25rem",
-              fontFamily: "monospace", fontSize: "0.75rem",
-              color: selectedQubit ? "#38bdf8" : "#64748b",
-              textAlign: "center",
-            }}>
-              {selectedQubit || "Select qubit"}
+            <div className="qmws-qubit-current" data-selected={!!selectedQubit}>
+              {selectedQubit || "未选择比特"}
             </div>
 
             {/* Qubit grid (filtered) */}
             <div style={{ overflow: "auto", maxHeight: "80px", marginBottom: "0.35rem" }}>
               {filteredQubits.length === 0 && qubitSearch && (
-                <div style={{ padding: "0.25rem", color: "#475569", fontSize: "0.65rem", textAlign: "center" }}>
-                  No match
+                <div className="qmws-meta-text" style={{ padding: "0.25rem", textAlign: "center" }}>
+                  无匹配
                 </div>
               )}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "0.2rem" }}>
@@ -1294,48 +1791,22 @@ export default function Dashboard() {
                   <div key={q} style={{ display: "flex", alignItems: "center", gap: "0.15rem" }}>
                     <button
                       onClick={() => setSelectedQubit(q)}
-                      style={{
-                        padding: "0.2rem 0.4rem",
-                        borderRadius: "0.2rem",
-                        border: "1px solid",
-                        borderColor: selectedQubit === q ? "#38bdf8" : "#1e293b",
-                        background: selectedQubit === q ? "#1e3a5f" : "#0f172a",
-                        color: selectedQubit === q ? "#38bdf8" : "#64748b",
-                        cursor: "pointer",
-                        fontFamily: "monospace", fontSize: "0.6rem",
-                      }}
+                      className="qmws-chip"
+                      data-selected={selectedQubit === q}
                     >
                       {q}
                     </button>
                     <button
                       onClick={() => setParamsQubit(q)}
                       title="Parameters"
-                      style={{
-                        padding: "0.15rem 0.25rem",
-                        borderRadius: "0.2rem",
-                        border: "1px solid #334155",
-                        background: "#1e293b",
-                        color: "#6366f1",
-                        cursor: "pointer",
-                        fontSize: "0.6rem",
-                        flexShrink: 0,
-                      }}
+                      className="qmws-icon-btn qmws-icon-btn-xs"
                     >
                       ⚙
                     </button>
                     <button
                       onClick={() => removeQubit(q)}
                       title="Remove"
-                      style={{
-                        padding: "0.15rem 0.25rem",
-                        borderRadius: "0.2rem",
-                        border: "1px solid #334155",
-                        background: "#1e293b",
-                        color: "#64748b",
-                        cursor: "pointer",
-                        fontSize: "0.6rem",
-                        flexShrink: 0,
-                      }}
+                      className="qmws-icon-btn qmws-icon-btn-xs"
                     >
                       ✕
                     </button>
@@ -1350,21 +1821,11 @@ export default function Dashboard() {
                 value={newQubitName}
                 onChange={(e) => setNewQubitName(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && addQubit()}
-                placeholder="Add..."
-                style={{
-                  flex: 1, padding: "0.2rem 0.3rem",
-                  background: "#1e293b", color: "#e2e8f0",
-                  border: "1px solid #334155", borderRadius: "0.2rem",
-                  fontFamily: "monospace", fontSize: "0.65rem",
-                  minWidth: 0,
-                }}
+                placeholder="新增…"
+                className="qmws-input"
+                style={{ flex: 1 }}
               />
-              <button onClick={addQubit} style={{
-                padding: "0.2rem 0.35rem", borderRadius: "0.2rem",
-                border: "1px solid #334155", background: "#1e3a5f",
-                color: "#38bdf8", cursor: "pointer", fontSize: "0.65rem",
-                flexShrink: 0,
-              }}>
+              <button onClick={addQubit} className="qmws-btn" style={{ padding: "0.2rem 0.4rem" }}>
                 +
               </button>
             </div>
@@ -1373,12 +1834,9 @@ export default function Dashboard() {
         </aside>
 
         {/* ── Main content ── */}
-        <main style={{
-          overflow: "auto",
-          padding: isNarrow ? "0.5rem" : "1rem",
-          display: "flex", flexDirection: "column",
-          gap: isNarrow ? "0.5rem" : "1rem",
-          minWidth: 0,
+        <main className="qmws-main" style={{
+          padding: isNarrow ? "0.5rem" : "0.9rem 1.1rem 2rem",
+          gap: isNarrow ? "0.5rem" : "0.9rem",
         }}>
 
           {/* EXPERIMENTS TAB */}
@@ -1386,10 +1844,10 @@ export default function Dashboard() {
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
 
               {/* Qubit context */}
-              <div style={{ color: "#94a3b8", fontSize: "0.875rem" }}>
-                <span style={{ fontFamily: "monospace", color: "#38bdf8" }}>{selectedQubit}</span>
+              <div style={{ color: "var(--qm-text-dim)", fontSize: "0.875rem" }}>
+                <span style={{ fontFamily: "var(--qm-mono)", color: "var(--qm-accent)" }}>{selectedQubit}</span>
                 {" — "}
-                <span style={{ color: "#64748b" }}>{selectedExp}</span>
+                <span style={{ color: "var(--qm-text-mute)" }}>{selectedExp}</span>
               </div>
 
               {/* All experiment buttons */}
@@ -1399,11 +1857,11 @@ export default function Dashboard() {
                   const unavailable = cfg?.available === false;
                   return (
                   <button key={e} onClick={() => setSelectedExp(e)} title={unavailable ? (cfg?.note || "该实验当前不可用") : undefined} style={{
-                    padding: "0.4rem 0.875rem", borderRadius: "0.375rem",
+                    padding: "0.4rem 0.875rem",
                     border: "1px solid",
-                    borderColor: selectedExp === e ? "#38bdf8" : "#334155",
-                    background: selectedExp === e ? "#1e3a5f" : "#1e293b",
-                    color: unavailable ? "#64748b" : "#e2e8f0", cursor: "pointer",
+                    borderColor: selectedExp === e ? "var(--qm-accent)" : "var(--qm-border-strong)",
+                    background: selectedExp === e ? "var(--qm-accent-soft)" : "var(--qm-panel)",
+                    color: unavailable ? "var(--qm-text-mute)" : "var(--qm-text)", cursor: "pointer",
                     opacity: unavailable ? 0.6 : 1,
                     textDecoration: unavailable ? "line-through" : "none",
                     textTransform: "capitalize", fontSize: "0.8rem",
@@ -1417,16 +1875,16 @@ export default function Dashboard() {
               {/* Experiment description */}
               <div style={{
                 padding: "0.5rem 0.75rem",
-                background: "#0f172a",
-                border: "1px solid #1e293b",
-                borderRadius: "0.375rem",
+                background: "var(--qm-panel)",
+                border: "1px solid var(--qm-border)",
+                borderRadius: 0,
                 fontSize: "0.75rem",
-                color: "#94a3b8",
+                color: "var(--qm-text-dim)",
               }}>
-                <span style={{ color: "#38bdf8", fontWeight: 600 }}>sq.{sqMap[selectedExp]?.split(".")[1]}: </span>
+                <span style={{ color: "var(--qm-accent)", fontWeight: 600 }}>sq.{sqMap[selectedExp]?.split(".")[1]}: </span>
                 {expDescriptions[selectedExp]}
                 {experimentConfigs[selectedExp]?.available === false && (
-                  <div style={{ marginTop: "0.35rem", color: "#fbbf24" }}>
+                  <div style={{ marginTop: "0.35rem", color: "var(--qm-warn)" }}>
                     ⚠ {experimentConfigs[selectedExp]?.note}
                     {experimentConfigs[selectedExp]?.alternative?.function && (
                       <> 可改用 <code>{experimentConfigs[selectedExp]?.alternative?.function}</code>。</>
@@ -1435,8 +1893,29 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Collapsible Commands */}
-              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+              {/* 实验参数面板：14 个单比特实验，每个参数一个文本框 + 默认值/常用值小按钮 */}
+              {isParamExperiment(selectedExp) && (
+                <ExpParamsPanel
+                  exp={selectedExp}
+                  qubit={selectedQubit}
+                  onChange={handleExpParamsChange}
+                  disabled={running}
+                  refreshKey={expParamRefresh}
+                />
+              )}
+
+              {/* 高级命令面板：Command / Plot / Analyze + LLM 勾选，默认收起；组合主按钮常驻 */}
+              <button
+                className="qmws-btn qmws-advanced-btn"
+                data-qm-advanced-toggle="true"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+                title="展开/收起 Command / Plot / Analyze 命令框"
+              >
+                ⚙ 高级命令 {advancedOpen ? "▾" : "▸"}
+              </button>
+              {advancedOpen && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }} data-qm-advanced-panel="true">
                 {/* Run Command */}
                 <CollapsibleCommand
                   type="command"
@@ -1515,156 +1994,115 @@ export default function Dashboard() {
                   showRunButton={true}
                   showSaveButton={true}
                 />
+                {/* Auto LLM Summary Checkbox — 语义归属 Analyze 区块 */}
+                <label className="qmws-toggle" data-active={autoAnalyze} style={{ alignSelf: "flex-start" }}>
+                  <input
+                    type="checkbox"
+                    checked={autoAnalyze}
+                    onChange={(e) => setAutoAnalyze(e.target.checked)}
+                  />
+                  LLM 摘要
+                </label>
               </div>
+              )}
 
-              {/* Action Buttons */}
+              {/* 实验运行进度条（方案 A：只展示状态，不承诺逐点数据/假百分比） */}
+              {runPhase !== "idle" && (
+                <div
+                  className="qmws-run-progress"
+                  data-run-phase={runPhase}
+                  data-queue-pos={queuePosition ?? ""}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className="qmws-run-progress-head">
+                    <span className="qmws-run-progress-label">{runPhaseLabel(runPhase)}</span>
+                    <span className="qmws-run-progress-meta">
+                      {runPhase === "queued" && queuePosition !== null
+                        ? `队列位置 #${queuePosition}`
+                        : runPhase === "running"
+                          ? (livePoints.length > 0 ? `逐点采集中 · 已收 ${livePoints.length} 点` : "运行中 · 等待首点")
+                          : ""}
+                    </span>
+                  </div>
+                  <div className="qmws-run-progress-track">
+                    {runPhase === "queued" && <span className="qmws-run-progress-bar is-striped" />}
+                    {runPhase === "running" && <span className="qmws-run-progress-bar is-indeterminate" />}
+                    {(runPhase === "success" || runPhase === "abandoned" || runPhase === "error") && (
+                      <span className="qmws-run-progress-bar is-complete" />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Action Buttons: 保留常驻组合主按钮 */}
               <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
                 {/* Execute All Button */}
                 <button
                   onClick={handleExecuteAll}
                   disabled={running}
+                  className="qmws-btn qmws-btn-solid"
                   style={{
                     padding: "0.6rem 1.5rem",
-                    borderRadius: "0.5rem",
-                    border: "none",
-                    background: running ? "#334155" : "#8b5cf6",
-                    color: running ? "#64748b" : "#fff",
                     fontWeight: 700,
-                    cursor: running ? "not-allowed" : "pointer",
                     fontSize: "0.85rem",
+                    letterSpacing: "0.04em",
+                    background: running ? "var(--qm-panel-3)" : "var(--qm-accent)",
+                    color: running ? "var(--qm-text-mute)" : "#ffffff",
+                    borderColor: running ? "var(--qm-border-strong)" : "var(--qm-accent)",
+                    opacity: running ? 0.6 : 1,
                   }}
                 >
-                  ⚡ Execute All
+                  <IconLqcsStack size={14} />
+                  <span>运行→绘图→分析</span>
                 </button>
-
-                {/* Run Selected Experiment */}
+                {/* Stop Current Button：仅 running && jobId 存在时启用；只 abandon 当前 jobId */}
                 <button
-                  onClick={() => runExperiment(selectedExp)}
-                  disabled={running}
-                  style={{
-                    padding: "0.6rem 1.5rem",
-                    borderRadius: "0.5rem",
-                    border: "none",
-                    background: running ? "#334155" : "#22c55e",
-                    color: running ? "#64748b" : "#fff",
-                    fontWeight: 600,
-                    cursor: running ? "not-allowed" : "pointer",
-                    fontSize: "0.85rem",
-                  }}
-                >
-                  {running ? "⏳ Running..." : "▶ Run " + selectedExp.replace(/_/g, " ")}
-                </button>
-
-                {/* Plot Button */}
-                <button
-                  onClick={() => {
-                    if (running) return;
-                    handlePlot(currentPlotCommand || `qter.fitData({exp_num})`);
-                  }}
-                  disabled={running || isRunningPlot}
+                  onClick={handleStopCurrent}
+                  disabled={!running || !currentJobId || stopRequested}
+                  className="qmws-btn qmws-btn-stop"
+                  title="只停止本次发起的这一个作业；running 中的真机实验可能仍会运行至当前序列结束，硬件状态请以仪器为准"
                   style={{
                     padding: "0.6rem 1rem",
-                    borderRadius: "0.5rem",
-                    border: "1px solid #3b82f6",
-                    background: "transparent",
-                    color: running || isRunningPlot ? "#64748b" : "#3b82f6",
-                    fontWeight: 600,
-                    cursor: running || isRunningPlot ? "not-allowed" : "pointer",
+                    fontWeight: 700,
                     fontSize: "0.85rem",
+                    letterSpacing: "0.04em",
+                    textTransform: "none",
                   }}
                 >
-                  {isRunningPlot ? "⏳ Plotting..." : "📊 Plot"}
+                  <span style={{ fontSize: "0.9rem", lineHeight: 1 }}>■</span>
+                  <span>{stopRequested ? "已请求停止" : "停止当前实验"}</span>
                 </button>
-
-                {/* Analyze Button */}
-                <button
-                  onClick={() => {
-                    if (running) return;
-                    setIsRunningAnalyze(true);
-                    api.runAnalysis(currentAnalyzeCommand, selectedExp).then((result) => {
-                      if (result.success) {
-                        setAnalysisResult({
-                          success: true,
-                          stdout: result.stdout,
-                          metrics: result.metrics,
-                        });
-                        addLog("✅ Analysis completed");
-                      } else {
-                        setAnalysisResult({
-                          success: false,
-                          error: result.error || "Unknown error",
-                        });
-                        addLog("❌ Analysis failed: " + result.error, true);
-                      }
-                    }).finally(() => {
-                      setIsRunningAnalyze(false);
-                    });
-                  }}
-                  disabled={running || isRunningAnalyze}
-                  style={{
-                    padding: "0.6rem 1rem",
-                    borderRadius: "0.5rem",
-                    border: "1px solid #f59e0b",
-                    background: "transparent",
-                    color: running || isRunningAnalyze ? "#64748b" : "#f59e0b",
-                    fontWeight: 600,
-                    cursor: running || isRunningAnalyze ? "not-allowed" : "pointer",
-                    fontSize: "0.85rem",
-                  }}
-                >
-                  {isRunningAnalyze ? "⏳ Analyzing..." : "📈 Analyze"}
-                </button>
-
-                {/* Auto LLM Summary Checkbox */}
+                {/* t9：是否更新参数（默认关）；勾选后仅在 run 成功时经服务端既有端点尝试回写 */}
                 <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "0.35rem",
-                    cursor: "pointer",
-                    fontSize: "0.75rem",
-                    color: "#94a3b8",
-                    padding: "0.4rem 0.75rem",
-                    background: autoAnalyze ? "#1e1b4b" : "#1e293b",
-                    borderRadius: "0.375rem",
-                    border: "1px solid",
-                    borderColor: autoAnalyze ? "#6366f1" : "#334155",
-                  }}
+                  className="qmws-toggle"
+                  data-active={autoWriteback}
+                  title="默认关闭；勾选后实验成功时会尝试把拟合参数经服务端回写端点应用。写闸门仍由服务端控制，未开时只报告不真写。"
                 >
                   <input
                     type="checkbox"
-                    checked={autoAnalyze}
-                    onChange={(e) => setAutoAnalyze(e.target.checked)}
-                    style={{ cursor: "pointer" }}
+                    checked={autoWriteback}
+                    onChange={(e) => setAutoWriteback(e.target.checked)}
                   />
-                  🤖 LLM
+                  是否更新参数
                 </label>
-
-                {/* Variant Generator Button */}
-                <button
-                  onClick={() => {
-                    if (plotUrl) {
-                      // Open variant generator for the current dataset
-                      // For now, we'll use a placeholder - in a real implementation,
-                      // we'd get the dataset info from the current plot
-                      addLog("💡 Variant generator: select a dataset first");
-                    }
-                  }}
-                  style={{
-                    padding: "0.4rem 0.75rem",
-                    background: "#1e293b",
-                    border: "1px solid #6366f1",
-                    borderRadius: "0.375rem",
-                    color: "#a78bfa",
-                    cursor: "pointer",
-                    fontSize: "0.75rem",
-                    fontWeight: 600,
-                  }}
-                  title="Generate data variants from current dataset"
-                >
-                  🔬 变体
-                </button>
               </div>
+
+              {/* 逐点实时出图（能力声明式：supported=false → 完成后一次性出图） */}
+              {currentJobId && (runPhase === "running" || livePoints.length > 0) && (
+                <LivePointPlot
+                  points={livePoints}
+                  supported={liveSupported}
+                  done={liveDone}
+                  running={runPhase === "running"}
+                  error={liveError}
+                />
+              )}
+
+              {/* 指标展示增强 6 项 + 同比特同实验执行前/后对比 */}
+              {analysisResult && (
+                <EnhancedMetrics analysisResult={analysisResult} previous={comparePrevious} />
+              )}
 
               {/* Unified Results Display */}
               <UnifiedResults
@@ -1688,8 +2126,60 @@ export default function Dashboard() {
 
           {/* WORKFLOW TAB */}
           {activeTab === "workflow" && (
-            <div style={{ flex: 1, overflow: "hidden" }}>
-              <WorkflowDesigner selectedQubit={selectedQubit} onLog={addLog} />
+            <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", gap: "0.5rem", padding: "0.5rem" }}>
+              {selectedRun && (
+                <div style={{ flexShrink: 0 }}>
+                  <div style={{
+                    display: "flex", justifyContent: "space-between", alignItems: "center",
+                    marginBottom: "0.3rem",
+                  }}>
+                    <span style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--qm-text-mute)", display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
+                      <IconRunHistory size={12} />
+                      历史运行图谱 · {selectedRunName}
+                    </span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                      <button
+                        onClick={() => setTemplateDialogOpen(true)}
+                        title="把本次成功且达标的运行收纳为新模板（自动抽 qubit 占位符）"
+                        style={{
+                          padding: "0.1rem 0.5rem", fontSize: "0.65rem",
+                          background: "transparent", border: "1px solid #22c55e",
+                          borderRadius: "0.2rem", color: "#22c55e", cursor: "pointer",
+                        }}
+                      >
+                        📦 收纳为模板
+                      </button>
+                      <button
+                        onClick={() => { setSelectedRun(null); setSelectedRunCanvas(null); setSelectedRunName(""); setSelectedRunId(""); setTemplateDialogOpen(false); }}
+                        title="关闭历史运行图谱"
+                        style={{
+                          padding: "0.1rem 0.35rem", fontSize: "0.65rem",
+                          background: "transparent", border: "1px solid var(--qm-border-strong)",
+                          borderRadius: "0.2rem", color: "var(--qm-text-mute)", cursor: "pointer",
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  </div>
+                  <QwfRunFlow run={selectedRun} canvas={selectedRunCanvas} height={260} />
+                </div>
+              )}
+              <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
+                <WorkflowDesigner selectedQubit={selectedQubit} onLog={addLog} />
+              </div>
+              {templateDialogOpen && selectedRun && (
+                <RunToTemplateDialog
+                  run={selectedRun as unknown as Parameters<typeof RunToTemplateDialog>[0]["run"]}
+                  runId={selectedRunId}
+                  workflowId={String(selectedRun.workflowId ?? selectedRunId ?? "")}
+                  onClose={() => setTemplateDialogOpen(false)}
+                  onSaved={(name) => {
+                    setTemplateDialogOpen(false);
+                    addLog(`📦 已收纳为模板：${name}（来源 run ${selectedRunId}）`);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -1722,8 +2212,8 @@ export default function Dashboard() {
                 flexDirection: "column",
                 gap: "0.5rem",
                 padding: "0.5rem",
-                background: "#0a0f1a",
-                borderLeft: "1px solid #1e293b",
+                background: "var(--qm-bg-2)",
+                borderLeft: "1px solid var(--qm-border)",
               }}>
                 {/* 工具组：窄屏/紧凑屏从 header 移到这里 */}
                 {drawerTools}
@@ -1732,40 +2222,20 @@ export default function Dashboard() {
                 <HermesToolbar />
 
                 {/* Compact Log Panel - Bottom Right */}
-                <div style={{
+                <div className="qmws-card" style={{
                   flex: 1,
-                  background: "#0a0f1a",
-                  border: `1px solid rgba(56, 189, 248, 0.25)`,
-                  borderRadius: "8px",
-                  display: "flex",
-                  flexDirection: "column",
+                  padding: 0,
+                  gap: 0,
                   overflow: "hidden",
                 }}>
-                  <div style={{
-                    padding: "0.5rem 0.75rem",
-                    fontSize: "0.65rem",
-                    fontWeight: 600,
-                    color: "#334569",
-                    letterSpacing: "0.1em",
-                    borderBottom: "1px solid rgba(56, 189, 248, 0.15)",
-                    flexShrink: 0,
-                  }}>
-                    OUTPUT
-                  </div>
-                  <div style={{
-                    flex: 1,
-                    overflow: "auto",
-                    padding: "0.5rem 0.75rem",
-                    fontFamily: "monospace",
-                    fontSize: "0.65rem",
-                    lineHeight: 1.6,
-                  }}>
+                  <div className="qmws-output-head">Output</div>
+                  <div className="qmws-output-body">
                     {logs.slice(-30).map((line, i) => (
-                      <div key={i} style={{
-                        color: line.includes("❌") ? "#f87171" : line.includes("▶") ? "#38bdf8" : "#64748b",
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-all",
-                      }}>
+                      <div
+                        key={i}
+                        className="qmws-output-line"
+                        data-tone={line.includes("❌") ? "err" : line.includes("▶") ? "run" : undefined}
+                      >
                         {line}
                       </div>
                     ))}
@@ -1786,38 +2256,30 @@ export default function Dashboard() {
             <ImageAnalysisTab />
           )}
 
+          {/* CHIP VIEW TAB */}
+          {activeTab === "chips" && (
+            <ChipViewTab />
+          )}
+
         </main>
 
         {/* ── Log panel (only for non-hermes tabs) ── */}
         {activeTab !== "hermes" && (
-        <aside style={{
+        <aside className="qmws-aside qmws-aside-right" style={{
           ...(isCompact || isNarrow ? drawerStyle("right", rightDrawerOpen) : {}),
-          borderLeft: "1px solid #1e293b",
-          background: "#0a0f1a",
-          display: "flex", flexDirection: "column",
-          overflow: "hidden",
         }}>
           {/* 工具组：窄屏/紧凑屏从 header 移到这里 */}
           {drawerTools}
-          <div style={{
-            padding: "0.75rem",
-            fontSize: "0.7rem", fontWeight: 600,
-            color: "#334569", letterSpacing: "0.1em",
-            borderBottom: "1px solid #1e293b",
-            flexShrink: 0,
-          }}>
-            OUTPUT {taskId ? "(task: " + taskId.slice(0, 8) + "...)" : ""}
+          <div className="qmws-output-head">
+            <span>Output</span>
           </div>
-          <div style={{
-            flex: 1, overflow: "auto",
-            padding: "0.75rem",
-            fontFamily: "monospace", fontSize: "0.7rem", lineHeight: 1.7,
-          }}>
+          <div className="qmws-output-body">
             {logs.map((line, i) => (
-              <div key={i} style={{
-                color: line.includes("❌") ? "#f87171" : line.includes("▶") ? "#38bdf8" : "#64748b",
-                whiteSpace: "pre-wrap", wordBreak: "break-all",
-              }}>
+              <div
+                key={i}
+                className="qmws-output-line"
+                data-tone={line.includes("❌") ? "err" : line.includes("▶") ? "run" : undefined}
+              >
                 {line}
               </div>
             ))}
@@ -1826,6 +2288,8 @@ export default function Dashboard() {
         </aside>
         )}
       </div>
+
+      {settingsPopover}
 
       {/* 抽屉遮罩：窄屏/紧凑屏下点击遮罩关闭抽屉 */}
       {(isCompact || isNarrow) && (leftDrawerOpen || rightDrawerOpen) && (

@@ -85,7 +85,7 @@ QmClaw 是一个量子测量控制与分析系统，用于控制 LabRAD 实验�
 │   │   └── public/
 │   │       └── plots/          # 生成的图表存储目录
 │
-└── legacy/measure_scripts/      # LabRAD 后端脚本（已出库，仅本机）
+└── _local/legacy/measure_scripts/  # LabRAD 后端脚本（已出库，仅本机）
     ├── sq_workflow/            # 量子比特实验脚本
     └── measure_scripts.py       # 主测控脚本
 ```
@@ -390,10 +390,10 @@ GET /sessions
   Response: { current: {...}, sessions: [...] }
 
 POST /sessions/switch
-  Body: { path: ["", "LQHL", "test"] }
+  Body: { path: ["", "demo", "test"] }
   Response: { success: true, path: [...] }
 
-GET /datasets?path=LQHL/test/20260324
+GET /datasets?path=demo/test/demo_session
   Response: { path, groups: [...], datasets: [...] }
 
 GET /datasets/plot?name=xxx&path=xxx
@@ -440,7 +440,7 @@ POST /server/start
 ### Flask 风格请求处理
 Express 向 Python 子进程发送 JSONL 格式消息：
 ```json
-{"type": "flask", "cid": "abc123", "action": "datasets", "data": {"path": "LQHL/test"}}
+{"type": "flask", "cid": "abc123", "action": "datasets", "data": {"path": "demo/test"}}
 ```
 Python 处理后返回结果：
 ```json

@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CZ 门交互实验课</title>
+  <meta name="description" content="从两个超导比特的布居交换到 CZ echo 和 XEB 验收的交互讲义。">
+  <style>
+:root{  /* ── QMClaw 设计令牌（对齐 web/src/theme/tokens.css，深色为默认） ── */
+  --qm-bg:#0f172a; --qm-bg-2:#0b1220; --qm-panel:#1e293b; --qm-panel-2:#334155;
+  --qm-panel-3:#475569; --qm-border:#334155; --qm-border-strong:#475569;
+  --qm-text:#e2e8f0; --qm-text-dim:#94a3b8; --qm-text-mute:#64748b;
+  --qm-accent:#38bdf8; --qm-accent-2:#0ea5e9; --qm-accent-soft:#1e3a5f;
+  --qm-ok:#22c55e; --qm-ok-soft:#1e3a2f;
+  --qm-warn:#f59e0b; --qm-warn-soft:#3a2a1a;
+  --qm-err:#f87171; --qm-err-soft:#3a1e1e;
+  --qm-shadow:0 2px 10px rgba(0,0,0,.45); --qm-grid:rgba(148,163,184,.16);
+  --qm-on-accent:#ffffff;
+  /* 讲义配色别名：沿用原有变量名，页面规则不用改写 */
+  --lesson-cyan:#6de3dc; --lesson-warm:#f59e0b;
+  --ink:var(--qm-text); --muted:var(--qm-text-dim); --blue:var(--qm-accent);
+  --deep:var(--qm-bg-2); --cyan:var(--lesson-cyan); --teal:var(--qm-ok);
+  --edge:var(--qm-border); --white:var(--qm-panel); --warm:var(--qm-warn);
+  font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+  font-size:16px;background:var(--qm-bg);color:var(--qm-text);
+  line-height:1.58;color-scheme:dark;
+}
+*{box-sizing:border-box}body{margin:0}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid var(--qm-accent-2);outline-offset:4px}button:disabled{cursor:default;opacity:.4}a{color:var(--blue)}[hidden]{display:none!important}h1,h2,p,figure,fieldset{margin:0}h1{font-size:clamp(2.5rem,5vw,4.15rem);font-weight:800;line-height:1.14;letter-spacing:-.06em}h2{font-size:1.25rem;line-height:1.35}p{color:var(--muted)}.top{position:sticky;top:0;background:var(--qm-panel);z-index:3;height:69px;border-bottom:1px solid var(--edge);display:flex;align-items:center;justify-content:space-between;padding:0 clamp(1rem,4vw,3.4rem);gap:1rem}.brand{display:flex;gap:.85rem;align-items:center;font-weight:750;line-height:1.25}.brand small{display:block;color:var(--muted);font-size:.78rem;font-weight:450;margin-top:.25rem;letter-spacing:.055em}.mark{width:38px;height:38px;border-radius:11px;background:var(--qm-panel-2);display:flex;align-items:center;justify-content:center}.mark i{width:7px;height:7px;background:var(--qm-accent-2);border-radius:50%}.mark b{width:10px;height:2px;background:var(--qm-accent-2)}.top-actions{display:flex;gap:.55rem}.quiet,.primary,.preset button,.stepper button{border:1px solid var(--edge);background:var(--qm-panel);color:var(--ink);border-radius:8px;padding:.5rem .8rem;font-weight:650;font-size:.9rem;white-space:nowrap}.quiet:hover,.preset button:hover,.stepper button:hover{border-color:var(--qm-border-strong);background:var(--qm-accent-soft)}.quiet[aria-pressed=true],.preset button[aria-pressed=true],.stepper button[aria-pressed=true]{background:var(--qm-accent-soft);border-color:var(--qm-border-strong);color:var(--qm-accent)}.primary{border-color:var(--blue);background:var(--blue);color:var(--qm-on-accent)}.primary:hover{background:var(--qm-accent-2);border-color:var(--qm-accent-2)}.shell{max-width:1520px;margin:auto;display:grid;grid-template-columns:235px minmax(0,1fr);gap:clamp(1rem,3vw,2.8rem);padding:0 clamp(1rem,4vw,3.4rem)}.rail{position:sticky;align-self:start;top:95px;padding:1.15rem 0;max-height:calc(100vh - 100px);overflow:auto}.nav-group{display:block;padding:0 .8rem;margin:1rem 0 .4rem;color:var(--qm-text-mute);font-size:.83rem;font-weight:700}.rail button{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:8px;padding:.57rem .8rem;color:var(--qm-text-dim);line-height:1.4;font-size:.94rem;margin:.16rem 0}.rail button:hover{background:var(--qm-panel-2)}.rail button[aria-current=step]{background:var(--qm-accent-soft);color:var(--qm-text-dim);font-weight:750;box-shadow:inset 3px 0 var(--qm-accent)}.rail-foot{border-top:1px solid var(--edge);margin:1.35rem .8rem .5rem;padding:.85rem 0;color:var(--qm-text-mute);font-size:.79rem}.rail-foot strong{display:block;margin-top:.3rem;color:#20455b;font-size:.82rem;overflow-wrap:anywhere}.chapter{margin:0 auto;max-width:1140px;padding-top:clamp(1.6rem,4vw,3.2rem);min-width:0}.eyebrow{font-size:.88rem;letter-spacing:.11em;font-weight:750;color:var(--qm-accent);margin-bottom:.65rem}.lead{font-size:1.09rem;max-width:63ch;margin:.95rem 0 1.6rem}.ket,.math,.formula{font-family:"Cambria Math",Cambria,"Microsoft YaHei",serif}.hero{display:grid;grid-template-columns:1.08fr .92fr;border:1px solid var(--edge);border-radius:18px;overflow:hidden;background:var(--qm-panel)}.hero-copy{padding:clamp(1.45rem,4.2vw,3.5rem);padding-right:1.45rem}.hero h1{font-size:clamp(2.6rem,5.4vw,5.1rem)}.hero .lead{margin:1.05rem 0 1.3rem}.hero-actions{display:flex;gap:.6rem;flex-wrap:wrap}.hero-note{font-size:.9rem;margin-top:.85rem;min-height:3rem}.hero-visual{min-width:0;background-color:var(--qm-bg-2);background-image:linear-gradient(var(--qm-grid) 1px,transparent 1px),linear-gradient(90deg,var(--qm-grid) 1px,transparent 1px);background-size:28px 28px;display:flex;flex-direction:column;justify-content:space-between;color:var(--qm-accent-soft);padding:1.55rem clamp(1.1rem,3.4vw,2.8rem)}.visual-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;color:var(--qm-text-dim);font-size:.88rem}.visual-head span:last-child{border:1px solid var(--qm-border-strong);color:var(--qm-text-dim);border-radius:20px;padding:.11rem .58rem;white-space:nowrap}.amplitude{position:relative;height:clamp(180px,23vw,265px);display:grid;grid-template-columns:repeat(4,1fr);gap:.4rem;margin-top:.6rem}.amp-mid{position:absolute;top:48%;width:100%;height:1px;background:var(--qm-border-strong)}.basis{position:relative;text-align:center}.basis i{position:absolute;height:29%;left:50%;top:48%;transform:translate(-50%,-100%);width:55%;max-width:51px;background:var(--lesson-cyan);border-radius:7px 7px 2px 2px;transition:transform .5s cubic-bezier(.25,.8,.3,1),background .5s}.basis.last i{background:var(--qm-accent)}.basis.zero i{height:3px;background:var(--qm-text-mute);transform:translate(-50%,-50%)}.amplitude.flipped .last i{transform:translate(-50%,0);border-radius:2px 2px 7px 7px;background:var(--qm-border-strong)}.basis b{position:absolute;text-align:center;bottom:2%;width:100%;left:0;color:var(--qm-text-dim);font-family:Cambria,serif;font-size:1rem}.state-readout{border-top:1px solid var(--qm-border-strong);padding-top:.85rem}.state-readout strong{font:700 clamp(1.1rem,1.8vw,1.65rem)/1.35 Cambria,serif;display:block}.state-readout span{font-size:.88rem;color:var(--qm-text-dim);display:block;margin-top:.24rem}.concept-row{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--edge);margin-top:1.25rem;padding-top:1.15rem;gap:1.2rem}.concept-row strong{font-size:1.06rem}.concept-row p{font-size:.92rem;margin-top:.35rem}.panel{background:var(--qm-panel);border:1px solid var(--edge);border-radius:13px;padding:1.2rem}.instrument{display:grid;grid-template-columns:minmax(210px,.65fr) minmax(0,1.35fr);gap:1rem;margin:1rem 0}.controls h2{margin:0 0 .8rem}.controls label,.frequency-demo label{font-weight:700;font-size:.91rem;display:flex;align-items:center;justify-content:space-between;gap:.7rem;margin-top:.65rem}.controls label output,.frequency-demo label output{font-variant-numeric:tabular-nums;color:var(--qm-accent);white-space:nowrap}.controls input[type=range],.frequency-demo input[type=range]{display:block;width:100%;accent-color:var(--qm-accent-2);margin:.58rem 0 1.05rem;min-height:24px}.preset{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.4rem}.preset button{font-size:.83rem;padding:.38rem .55rem}.small{font-size:.83rem;margin-top:.75rem;line-height:1.6}.plot-panel{min-width:0}.plot-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}.legend{display:flex;gap:.85rem;flex-wrap:wrap;margin-top:.6rem;color:var(--muted);font-size:.82rem}.legend span::before{content:"";display:inline-block;width:1rem;border-top:3px solid currentColor;margin-right:.35rem;vertical-align:middle}.legend .blue-key::before{color:var(--qm-accent)}.legend .warm-key::before{color:var(--qm-warn);border-top-style:dashed}.legend .mark-key::before{color:var(--qm-ok);border-top-style:dotted}.plot{width:100%;height:clamp(225px,26vw,330px);display:block}.metrics{display:flex;gap:.75rem;border-top:1px solid var(--edge);padding:.65rem 0 .1rem}.metrics div{flex:1;min-width:0}.metrics small{display:block;color:var(--muted);font-size:.78rem}.metrics strong{display:block;font-size:clamp(1.05rem,2vw,1.45rem);color:var(--qm-accent);font-variant-numeric:tabular-nums}.math{font-size:1.13rem;color:var(--qm-text-dim)}.frequency-grid{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:1rem}.levels{display:flex;flex-direction:column;gap:.4rem;padding:1.25rem 0}.level{border-left:4px solid;padding:.3rem .7rem;font-weight:700}.level.low{color:var(--qm-accent-2);background:var(--qm-accent-soft)}.level.high{color:var(--qm-ok);background:var(--qm-ok-soft)}.line-couple{text-align:center;color:#456373;font-size:.85rem}.level-card p{margin-top:.6rem;font-size:.91rem}.freq-track{height:45px;background:var(--qm-panel-2);border:1px solid var(--edge);border-radius:8px;position:relative;margin-top:1.15rem}.t1-covered{position:absolute;inset:0 0 0 42.857%;background:var(--qm-border);border-radius:0 7px 7px 0}.dip{position:absolute;top:0;height:100%;width:3px;background:var(--qm-warn);opacity:.78}.dip.one{left:61.43%}.dip.two{left:77.14%}.freq-track #freq-marker{position:absolute;top:-5px;bottom:-5px;width:3px;border-radius:2px;background:var(--qm-bg-2);transition:left .14s;z-index:1}.freq-axis{display:flex;justify-content:space-between;color:var(--qm-text-dim);font-size:.79rem;margin-top:.35rem}.freq-label{margin-top:.7rem;min-height:3.2rem}.callout{margin:1rem 0;border-left:4px solid var(--qm-accent);border-radius:5px 10px 10px 5px;background:var(--qm-accent-soft);padding:.85rem 1rem}.callout p{margin-top:.22rem}.circuit{display:flex;justify-content:space-around;gap:.8rem;align-items:center;text-align:center}.circuit span{font-size:.9rem;font-weight:700}.circuit div{display:flex;flex-wrap:wrap;justify-content:center;gap:.45rem;border:1px dashed var(--qm-border-strong);padding:.4rem .6rem;border-radius:7px}.circuit b{display:inline-block;color:var(--qm-text-dim);background:var(--qm-panel-2);border-radius:5px;padding:.3rem .5rem}.circuit small{flex-basis:100%;color:var(--muted)}fieldset{padding:0;border:0;margin:0 0 .8rem}legend{font-size:.88rem;font-weight:700}.stepper{display:flex;gap:.5rem;flex-wrap:wrap;margin:0 0 .85rem}.lab-card{display:grid;grid-template-columns:minmax(0,.77fr) minmax(0,1.23fr);gap:1.25rem}.lab-card h2{font-size:1.4rem;margin-bottom:.5rem}.look{border-top:1px solid var(--edge);margin-top:.85rem;padding-top:.65rem;font-size:.92rem}.look p{margin-top:.25rem}.code-top{display:flex;align-items:center;justify-content:space-between;padding:.52rem .8rem;background:var(--qm-bg-2);color:var(--qm-border);border-radius:9px 9px 0 0;font-size:.85rem;font-weight:700}.code-top button{color:var(--qm-text-dim);background:var(--qm-text-dim);border:1px solid var(--qm-text-mute);border-radius:5px;padding:.22rem .55rem;font-size:.8rem}.code-side pre{margin:0;overflow:auto;background:var(--qm-bg-2);color:var(--qm-text);border-radius:0 0 9px 9px;padding:1rem;min-height:135px;max-height:410px;font: .87rem/1.55 Consolas,"SFMono-Regular",monospace;tab-size:4}.benchmark-grid,.practice-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:1rem}.bench-picks{display:flex;flex-wrap:wrap;gap:.45rem;margin:.7rem 0 1rem}.bench-picks button{flex:1;min-width:85px;white-space:normal;text-align:left;border:1px solid var(--edge);padding:.5rem;border-radius:7px;background:var(--qm-panel);color:var(--qm-text-dim);font-size:.83rem}.bench-picks button[aria-pressed=true]{background:var(--qm-accent-soft);border-color:var(--qm-border-strong)}.bench-picks small{display:block;color:var(--muted);font-size:.72rem}.bench-inputs{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}.bench-inputs label{font-size:.86rem;font-weight:700}.bench-inputs input{width:100%;margin:.25rem 0 0;padding:.45rem;border:1px solid var(--qm-border-strong);border-radius:6px;font-variant-numeric:tabular-nums;color:var(--ink)}.formula{background:var(--qm-panel-2);border-radius:6px;padding:.64rem .8rem;margin-top:1rem;font-size:.94rem;overflow-wrap:anywhere}.bench-result{background:var(--qm-bg-2);border-color:var(--qm-bg-2);color:white}.bench-result p{color:var(--qm-border)}.bench-result>strong{font-size:clamp(2.7rem,7vw,4.5rem);line-height:1.25;letter-spacing:-.04em;font-variant-numeric:tabular-nums}.verdict{color:var(--qm-border-strong);font-weight:700}.verdict.pass{color:var(--lesson-cyan)}.scale{position:relative;background:var(--qm-text-mute);border-radius:4px;height:8px;margin-top:1.25rem}.scale b{position:absolute;height:13px;top:-2px;width:2px;background:var(--qm-border);left:50%}.scale i{position:absolute;top:-5px;height:18px;width:5px;border-radius:3px;left:35.5%;background:var(--cyan);transition:left .26s;z-index:1}.scale-label{display:flex;justify-content:space-between;color:var(--qm-border);font-size:.72rem;margin:.38rem 0 .9rem}.bench-help{font-size:.86rem;margin-top:.6rem}.practice-grid label{display:block;margin:.6rem 0;font-size:.95rem}.practice-grid input{accent-color:var(--blue);margin-right:.35rem;width:1rem;height:1rem}.questions details{margin:.4rem 0;padding:.4rem .6rem}details{background:var(--qm-panel);border:1px solid var(--edge);border-radius:9px;padding:.55rem .85rem;margin-top:.9rem}summary{cursor:pointer;color:var(--qm-accent);font-weight:700;font-size:.92rem}details figure,details p{margin-top:.55rem}figure img{display:block;width:100%;height:auto;max-width:940px;border-radius:5px}figcaption,.refs{color:var(--muted);font-size:.83rem;margin:.55rem 0 .15rem}.refs{margin-top:1.2rem}.speaker-note{display:none;border:1px solid var(--qm-border-strong);border-radius:10px;background:var(--qm-accent-soft);padding:1rem;margin:.9rem 0;color:var(--qm-text-dim)}.speaker-note p{margin:.42rem 0 0}.speaker-mode .speaker-note{display:block}.agenda{display:grid;grid-template-columns:auto 1fr;gap:.32rem .8rem;margin:.5rem 0;color:var(--qm-text-mute)}.agenda dt{font-weight:700}.agenda dd{margin:0}.lesson-nav{max-width:1140px;margin:1.45rem auto 1.8rem;border-top:1px solid var(--edge);padding-top:.8rem;display:flex;align-items:center;justify-content:space-between;gap:.5rem}.lesson-nav span{color:var(--muted);font-size:.86rem;white-space:nowrap}
+@media(max-width:930px){.shell{grid-template-columns:172px minmax(0,1fr);gap:1rem}.rail button{font-size:.87rem}.hero-copy{padding:1.3rem}.hero h1{font-size:clamp(2.4rem,6vw,4rem)}.instrument{grid-template-columns:minmax(170px,.65fr) minmax(0,1.35fr)}.panel{padding:.9rem}.metrics{gap:.4rem}}
+@media(max-width:720px){.top{height:57px;padding:0 .7rem}.mark{display:none}.brand{font-size:.88rem}.brand small{display:none}.top-actions{gap:.25rem}.top-actions button{font-size:.77rem;padding:.35rem .4rem}.shell{display:block;padding:0 .75rem}.rail{position:sticky;top:57px;z-index:2;background:var(--qm-bg);max-height:none;padding:.35rem 0;border-bottom:1px solid var(--edge)}.rail nav{display:flex;overflow:auto;gap:.2rem;scrollbar-width:thin}.rail button{width:auto;white-space:nowrap;padding:.4rem .5rem}.nav-group,.rail-foot{display:none}.chapter{padding-top:1rem}.hero,.instrument,.frequency-grid,.lab-card,.benchmark-grid,.practice-grid{grid-template-columns:minmax(0,1fr)}.hero h1{font-size:clamp(2.35rem,9vw,4rem)}.hero-visual{padding:1rem;min-height:270px}.hero-note{min-height:0}.concept-row{grid-template-columns:1fr;gap:.65rem}.concept-row p{margin-top:.12rem}.circuit{flex-wrap:wrap;justify-content:center}.plot{height:240px}.metrics strong{font-size:1rem}.agenda{grid-template-columns:auto 1fr;font-size:.85rem}.lesson-nav .primary,.lesson-nav .quiet{font-size:.82rem;padding:.4rem .55rem}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}
+.exercise{margin-top:1rem}.exercise h2+p{margin:.45rem 0}.exercise #exercise-feedback{min-height:1.6rem;color:var(--qm-accent)}.exercise .preset{margin-top:.7rem}
+.sync-pair,
+.sync-stages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.sync-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sync-pair h2 + p,
+.sync-stages h2 + p,
+.grouping h2 + p,
+.sync-frequency h2 + p { margin-top: .55rem; }
+
+.sync-vector { display: block; width: 100%; height: 158px; }
+.sync-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-top: .75rem;
+  padding-top: .7rem;
+  border-top: 1px solid var(--edge);
+  color: var(--muted);
+  font-size: .88rem;
+}
+
+.sync-readout strong { color: var(--qm-accent); margin-left: .3rem; font-size: 1rem; }
+.delay-lanes { display: grid; gap: .75rem; min-height: 190px; align-content: center; }
+.delay-line { display: grid; grid-template-columns: 5.25rem minmax(0, 1fr); gap: .6rem; align-items: center; color: var(--muted); font-size: .86rem; }
+.delay-line div { position: relative; height: 1.35rem; border-radius: 4px; background: var(--qm-panel-2); }
+.delay-line i { position: absolute; top: 0; height: 100%; width: 45.4545%; left: 27.2727%; border-radius: 4px; transition: left .16s, width .16s; }
+.qubit-pulse { background: var(--qm-accent-2); }
+.coupler-pulse { background: var(--qm-warn); }
+.shared-pulse { background: var(--qm-ok); }
+
+.group-chain {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  overflow-x: auto;
+  margin-top: .65rem;
+  padding: .35rem .15rem;
+  scrollbar-width: thin;
+}
+
+.group-chain span,
+.group-chain button { flex-shrink: 0; font-family: Consolas, monospace; padding: .3rem .44rem; }
+.group-chain span { color: var(--qm-text-dim); border-radius: 6px; background: var(--qm-panel-2); font-weight: 700; }
+.group-chain button { border: 1px dashed var(--qm-border-strong); border-radius: 5px; background: var(--qm-panel-2); color: var(--qm-text-mute); }
+.group-chain button:hover { background: var(--qm-panel-2); }
+.group-chain button[aria-pressed=true] { border: 1px solid var(--qm-ok); color: var(--qm-ok); background: var(--qm-ok-soft); font-weight: 700; }
+
+.sync-frequency { margin-top: 1rem; }
+.layer-track { position: relative; height: 1.5rem; margin: .3rem .3rem 0; border-radius: 5px; background: var(--qm-panel-2); }
+.layer-track b,
+.layer-track i { position: absolute; top: -3px; bottom: -3px; width: 4px; border-radius: 3px; }
+.layer-track b { left: 57.5%; background: var(--qm-warn); }
+.layer-track i { z-index: 1; background: var(--qm-accent-2); transition: left .13s; }
+
+.sync-code {
+  margin: .75rem 0 .3rem;
+  padding: .85rem;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--qm-bg-2);
+  color: var(--qm-text);
+  font: .87rem/1.55 Consolas, "SFMono-Regular", monospace;
+}
+
+.sync-example ol { padding-left: 1.24rem; }
+.sync-example li { margin: .55rem 0; }
+.layer-bars { display: grid; gap: .85rem; margin-top: 1rem; }
+.layer-bar { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) 3.4rem; gap: .65rem; align-items: center; font-size: .88rem; }
+.layer-bar > div { position: relative; height: .8rem; overflow: hidden; border-radius: .25rem; background: var(--qm-panel-2); }
+.layer-bar > div::after { position: absolute; inset: 0 auto 0 50%; width: 2px; background: var(--qm-text-mute); content: ""; }
+.layer-bar i { display: block; height: 100%; border-radius: .25rem; background: var(--qm-ok); }
+.layer-bar .below-target { background: var(--qm-warn); }
+.layer-bar strong { text-align: right; color: var(--qm-accent); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 720px) {
+  .sync-pair,
+  .sync-stages { grid-template-columns: minmax(0, 1fr); }
+  .group-chain { gap: .2rem; }
+  .group-chain span,
+  .group-chain button { padding: .28rem .34rem; font-size: .78rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .delay-line i,
+  .layer-track i { transition: none; }
+}
+#echo .echo-sequence { display: grid; gap: .72rem; }
+#echo .echo-sequence-head { display: flex; gap: .65rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+#echo .echo-sequence-head code { background: var(--qm-panel-2); color: var(--qm-text-dim); padding: .3rem .52rem; border-radius: 5px; font-size: .88rem; }
+#echo .echo-instruction { font-size: .94rem; }
+#echo .echo-instruction strong { color: var(--qm-text-dim); }
+#echo .echo-timeline { display: flex; flex-wrap: wrap; gap: .4rem; }
+#echo .echo-timeline button { background: var(--qm-panel-2); border: 1px solid var(--edge); color: var(--qm-text-dim); border-radius: 7px; padding: .48rem .62rem; font-size: .86rem; font-weight: 650; }
+#echo .echo-timeline button:hover { background: var(--qm-accent-soft); }
+#echo .echo-timeline button[aria-pressed=true] { color: var(--qm-accent); border-color: var(--qm-border-strong); background: var(--qm-accent-soft); }
+#echo .echo-state-view { display: grid; grid-template-columns: minmax(210px, .75fr) minmax(0, 1.25fr); gap: .9rem; align-items: center; border-block: 1px solid var(--edge); padding: .75rem 0; }
+#echo .echo-state-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; text-align: center; gap: .45rem; color: var(--muted); }
+#echo .echo-state-pair div { padding: .38rem .42rem .43rem; background: var(--qm-panel-2); border-radius: 7px; border: 1px solid var(--qm-border); transition: background-color .24s, border-color .24s; }
+#echo .echo-state-pair small { display: block; font-size: .76rem; }
+#echo .echo-state-pair strong { display: block; color: var(--qm-text-dim); font: 700 clamp(1.22rem, 2.7vw, 1.72rem)/1.35 "Cambria Math", Cambria, serif; white-space: nowrap; }
+#echo .echo-state-pair[data-change=flip] div { background: var(--qm-ok-soft); border-color: var(--qm-border); }
+#echo .echo-state-pair:is([data-change=sign], [data-change=read]) div:first-child { background: var(--qm-warn-soft); border-color: var(--qm-border-strong); }
+#echo .echo-state-pair:is([data-change=sign], [data-change=read]) div:first-child strong { color: var(--qm-warn); }
+#echo .echo-state-explanation strong { color: var(--qm-text-dim); }
+#echo .echo-state-explanation p { margin-top: .24rem; font-size: .89rem; }
+#echo .echo-sequence-foot { display: flex; justify-content: space-between; align-items: center; gap: .8rem; }
+#echo .echo-sequence-foot p { font-size: .79rem; }
+#echo .echo-phase-readout { border-bottom: 1px solid var(--edge); padding-bottom: .72rem; margin-bottom: .7rem; font-size: .88rem; }
+#echo .echo-phase-readout strong { margin-left: .25rem; color: var(--qm-accent); }
+#echo #echo-depth-count { margin-top: .42rem; }
+@media (max-width: 720px) { #echo .echo-state-view { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { #echo .echo-state-pair div { transition: none; } }
+
+html[data-qm-theme="light"]{
+  /* 浅色主题（跟随系统浅色偏好，或显式 html[data-qm-theme="light"]） */
+  --qm-bg:#f8fafc; --qm-bg-2:#eef2f7; --qm-panel:#ffffff; --qm-panel-2:#f1f5f9;
+  --qm-panel-3:#e2e8f0; --qm-border:#e2e8f0; --qm-border-strong:#cbd5e1;
+  --qm-text:#0f172a; --qm-text-dim:#475569; --qm-text-mute:#64748b;
+  --qm-accent:#0284c7; --qm-accent-2:#0369a1; --qm-accent-soft:#e0f2fe;
+  --qm-ok:#16a34a; --qm-ok-soft:#dcfce7;
+  --qm-warn:#b45309; --qm-warn-soft:#fef3c7;
+  --qm-err:#dc2626; --qm-err-soft:#fee2e2;
+  --qm-shadow:0 2px 10px rgba(15,23,42,.12); --qm-grid:rgba(15,23,42,.12);
+  --qm-on-accent:#ffffff;
+  --lesson-cyan:#0f8f86; --lesson-warm:#b45309;
+}
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><div class="mark" aria-hidden="true"><i></i><b></b><i></i></div><div>CZ 门交互实验<small>可调耦合器 · 条件相位的入门与标定</small></div></div>
+    <div class="top-actions"><button id="present" class="quiet" type="button">全屏</button><button id="speaker" class="quiet" type="button" aria-pressed="false">讲师提示</button></div>
+  </header>
+  <div class="shell">
+    <aside class="rail">
+      <nav aria-label="课程章节">
+        <span class="nav-group">原理</span>
+        <button data-page="start" type="button">CZ 门到底做了什么</button>
+        <button data-page="swap" type="button">布居交换与回归峰</button>
+        <button data-page="frequency" type="button">工作频点与门长</button>
+        <button data-page="echo" type="button">用 Echo 读条件相位</button>
+        <span class="nav-group">实验</span>
+        <button data-page="workflow" type="button">走一遍单门标定</button>
+        <button data-page="benchmark" type="button">幅度对照与 XEB 验收</button>
+        <button data-page="practice" type="button">动手环节与答疑</button>
+        <span class="nav-group">同步 CZ</span>
+        <button data-page="sync-prep" type="button">XY 串扰与脉冲时延</button>
+        <button data-page="sync-frequency" type="button">分组与联合选频</button>
+        <button data-page="sync-calibrate" type="button">按层标定</button>
+        <button data-page="sync-xeb" type="button">同步 XEB 与排查</button>
+      </nav>
+      <div class="rail-foot"><div>标定示例</div><strong>比特 A · 耦合器 C · 比特 B</strong></div>
+    </aside>
+
+    <main id="lesson">
+      <article id="start" class="chapter" aria-labelledby="start-title">
+        <div class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow">受控 Z 门</p>
+            <h1 id="start-title">布居回到原位，<br>相位却变了</h1>
+            <p class="lead">在 <span class="ket">|11⟩</span> 上打一发 CZ，前后读到的概率几乎一样。要怎么证明这一发确实记下了一个 π 相位？</p>
+            <div class="hero-actions"><button type="button" class="primary" id="apply-cz">施加一次 CZ</button><button type="button" class="quiet" id="reset-cz">复位</button></div>
+            <p id="gate-summary" class="hero-note" aria-live="polite">现在是准备好的叠加态。先记住两条分支各自的符号。</p>
+          </div>
+          <div class="hero-visual">
+            <div class="visual-head"><span>计算基振幅</span><span id="gate-tag">输入态</span></div>
+            <div class="amplitude" aria-label="四个计算基的振幅"><div class="amp-mid"></div>
+              <div class="basis"><i></i><b>|00⟩</b></div><div class="basis zero"><i></i><b>|01⟩</b></div><div class="basis zero"><i></i><b>|10⟩</b></div><div class="basis last"><i></i><b>|11⟩</b></div>
+            </div>
+            <div class="state-readout"><strong id="gate-state">(|00⟩ + |11⟩) / √2</strong><span>计算基读出：P00 = P11 = ½</span></div>
+          </div>
+        </div>
+        <div class="concept-row">
+          <div><strong>先确认泄漏</strong><p>交换扫描结束时，布居必须能回到计算子空间，否则谈相位没有意义。</p></div>
+          <div><strong>再看相位</strong><p>Echo 把条件相位的偏差转成可以直接读出的信号。</p></div>
+          <div><strong>最后独立验收</strong><p>独立的 CZ XEB 配合同轮 reference，给出整条门的误差估计。</p></div>
+        </div>
+        <aside class="speaker-note"><strong>开场怎么说</strong><p>“这一页先回答一个问题：我们怎么知道 CZ 真的作用出了相位。先按一次 CZ 按钮——注意右图里 |11⟩ 的振幅翻到了下方，可是回到 0/1 基测量时概率没变。整门标定我们分三步：先把布居拉回计算子空间，再确认相位，最后做一次独立验收。”</p><p>讲到这里先停一下让大家猜结果，再点按钮；随时可以复位演示。</p></aside>
+      </article>
+
+      <article id="swap" class="chapter" hidden aria-labelledby="swap-title">
+        <p class="eyebrow">原理 · 布居交换</p><h1 id="swap-title">先找到交换谷，再看回归峰</h1>
+        <p class="lead">能量接近的 <span class="ket">|11⟩</span> 与 <span class="ket">|02⟩</span> 会在门脉冲期间来回交换。拖动下面三个参数，看脉冲结束时布居停在哪里、振幅相位转了多少。</p>
+        <div class="instrument">
+          <div class="controls panel"><h2>参数</h2>
+            <label for="coupling">有效耦合 g/2π <output id="coupling-v"></output></label><input id="coupling" type="range" min="5" max="24" step="0.5" value="12.5">
+            <label for="detuning">失谐 Δ/2π <output id="detuning-v"></output></label><input id="detuning" type="range" min="-35" max="35" step="1" value="0">
+            <label for="duration">门脉冲时长 <output id="duration-v"></output></label><input id="duration" type="range" min="8" max="70" step="1" value="40">
+            <div class="preset"><button type="button" data-swap="ideal">完整交换</button><button type="button" data-swap="half">半交换</button><button type="button" data-swap="off">有失谐</button></div>
+            <p class="small">这里用的是理想的两能级方波模型：耦合器 Z 负责有效耦合，qubit Z 负责失谐。真实器件上从 Z 幅度换算到 g、Δ 的关系，要靠本机标定得到。</p>
+          </div>
+          <div class="plot-panel panel"><div class="plot-head"><h2>布居随时间变化</h2><button id="play-swap" class="primary" type="button">播放演化</button></div>
+            <div class="legend"><span class="blue-key">P11</span><span class="warm-key">P02</span><span class="mark-key">脉冲终点</span></div>
+            <canvas id="swap-plot" class="plot" role="img" aria-label="理想模型中 P11 和 P02 随演化时间变化"></canvas>
+            <div class="metrics"><div><small id="p11-label">终点 P11</small><strong id="p11">—</strong></div><div><small id="p02-label">终点 P02</small><strong id="p02">—</strong></div><div><small>|11⟩ 分量相位</small><strong id="endphase">—</strong></div></div>
+          </div>
+        </div>
+        <details><summary>展开：布居与相位随参数变化</summary><figure><svg viewBox="0 0 640 250" role="img" aria-label="布居交换示意：|11⟩ 布居在门脉冲期间转出到 |02⟩ 再转回">
+  <g stroke="var(--qm-border)" stroke-width="1">
+    <line x1="52" y1="206" x2="616" y2="206"/><line x1="52" y1="18" x2="52" y2="206"/>
+  </g>
+  <g fill="var(--qm-text-mute)" font-size="11" text-anchor="end">
+    <text x="44" y="24">1.0</text><text x="44" y="206">0</text>
+  </g>
+  <g fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">
+    <text x="52" y="224">0</text><text x="193.0" y="224">10</text>
+    <text x="334.0" y="224">20</text><text x="475.0" y="224">30</text>
+    <text x="616" y="224">40 ns</text>
+  </g>
+  <path d="M52.0 18.0 L56.7 18.1 L61.4 18.5 L66.1 19.2 L70.8 20.1 L75.5 21.2 L80.2 22.6 L84.9 24.2 L89.6 26.1 L94.3 28.2 L99.0 30.6 L103.7 33.2 L108.4 36.0 L113.1 38.9 L117.8 42.1 L122.5 45.5 L127.2 49.1 L131.9 52.8 L136.6 56.7 L141.3 60.8 L146.0 65.0 L150.7 69.3 L155.4 73.8 L160.1 78.3 L164.8 83.0 L169.5 87.7 L174.2 92.5 L178.9 97.3 L183.6 102.2 L188.3 107.1 L193.0 112.0 L197.7 116.9 L202.4 121.8 L207.1 126.7 L211.8 131.5 L216.5 136.3 L221.2 141.0 L225.9 145.7 L230.6 150.2 L235.3 154.7 L240.0 159.0 L244.7 163.2 L249.4 167.3 L254.1 171.2 L258.8 174.9 L263.5 178.5 L268.2 181.9 L272.9 185.1 L277.6 188.0 L282.3 190.8 L287.0 193.4 L291.7 195.8 L296.4 197.9 L301.1 199.8 L305.8 201.4 L310.5 202.8 L315.2 203.9 L319.9 204.8 L324.6 205.5 L329.3 205.9 L334.0 206.0 L338.7 205.9 L343.4 205.5 L348.1 204.8 L352.8 203.9 L357.5 202.8 L362.2 201.4 L366.9 199.8 L371.6 197.9 L376.3 195.8 L381.0 193.4 L385.7 190.8 L390.4 188.0 L395.1 185.1 L399.8 181.9 L404.5 178.5 L409.2 174.9 L413.9 171.2 L418.6 167.3 L423.3 163.2 L428.0 159.0 L432.7 154.7 L437.4 150.2 L442.1 145.7 L446.8 141.0 L451.5 136.3 L456.2 131.5 L460.9 126.7 L465.6 121.8 L470.3 116.9 L475.0 112.0 L479.7 107.1 L484.4 102.2 L489.1 97.3 L493.8 92.5 L498.5 87.7 L503.2 83.0 L507.9 78.3 L512.6 73.8 L517.3 69.3 L522.0 65.0 L526.7 60.8 L531.4 56.7 L536.1 52.8 L540.8 49.1 L545.5 45.5 L550.2 42.1 L554.9 38.9 L559.6 36.0 L564.3 33.2 L569.0 30.6 L573.7 28.2 L578.4 26.1 L583.1 24.2 L587.8 22.6 L592.5 21.2 L597.2 20.1 L601.9 19.2 L606.6 18.5 L611.3 18.1 L616.0 18.0" fill="none" stroke="var(--qm-accent)" stroke-width="2.5"/>
+  <path d="M52.0 206.0 L56.7 205.9 L61.4 205.5 L66.1 204.8 L70.8 203.9 L75.5 202.8 L80.2 201.4 L84.9 199.8 L89.6 197.9 L94.3 195.8 L99.0 193.4 L103.7 190.8 L108.4 188.0 L113.1 185.1 L117.8 181.9 L122.5 178.5 L127.2 174.9 L131.9 171.2 L136.6 167.3 L141.3 163.2 L146.0 159.0 L150.7 154.7 L155.4 150.2 L160.1 145.7 L164.8 141.0 L169.5 136.3 L174.2 131.5 L178.9 126.7 L183.6 121.8 L188.3 116.9 L193.0 112.0 L197.7 107.1 L202.4 102.2 L207.1 97.3 L211.8 92.5 L216.5 87.7 L221.2 83.0 L225.9 78.3 L230.6 73.8 L235.3 69.3 L240.0 65.0 L244.7 60.8 L249.4 56.7 L254.1 52.8 L258.8 49.1 L263.5 45.5 L268.2 42.1 L272.9 38.9 L277.6 36.0 L282.3 33.2 L287.0 30.6 L291.7 28.2 L296.4 26.1 L301.1 24.2 L305.8 22.6 L310.5 21.2 L315.2 20.1 L319.9 19.2 L324.6 18.5 L329.3 18.1 L334.0 18.0 L338.7 18.1 L343.4 18.5 L348.1 19.2 L352.8 20.1 L357.5 21.2 L362.2 22.6 L366.9 24.2 L371.6 26.1 L376.3 28.2 L381.0 30.6 L385.7 33.2 L390.4 36.0 L395.1 38.9 L399.8 42.1 L404.5 45.5 L409.2 49.1 L413.9 52.8 L418.6 56.7 L423.3 60.8 L428.0 65.0 L432.7 69.3 L437.4 73.8 L442.1 78.3 L446.8 83.0 L451.5 87.7 L456.2 92.5 L460.9 97.3 L465.6 102.2 L470.3 107.1 L475.0 112.0 L479.7 116.9 L484.4 121.8 L489.1 126.7 L493.8 131.5 L498.5 136.3 L503.2 141.0 L507.9 145.7 L512.6 150.2 L517.3 154.7 L522.0 159.0 L526.7 163.2 L531.4 167.3 L536.1 171.2 L540.8 174.9 L545.5 178.5 L550.2 181.9 L554.9 185.1 L559.6 188.0 L564.3 190.8 L569.0 193.4 L573.7 195.8 L578.4 197.9 L583.1 199.8 L587.8 201.4 L592.5 202.8 L597.2 203.9 L601.9 204.8 L606.6 205.5 L611.3 205.9 L616.0 206.0" fill="none" stroke="var(--qm-warn)" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <g font-size="12">
+    <rect x="66" y="22" width="10" height="10" fill="var(--qm-accent)"/>
+    <text x="82" y="31" fill="var(--qm-text-dim)">P11（留在 |11⟩）</text>
+    <rect x="222" y="22" width="10" height="10" fill="var(--qm-warn)"/>
+    <text x="238" y="31" fill="var(--qm-text-dim)">P02（泄漏到 |02⟩）</text>
+  </g>
+  <text x="334.0" y="244" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">门脉冲期间两能级之间的布居交换（理想模型）</text>
+</svg><figcaption>本页自绘的示意：门脉冲期间 |11⟩ 与 |02⟩ 的布居互换。真实扫描里左列看泄漏量、右列看条件相位的层析量；|02⟩ 的记法在不同工具里可能相反，看图前先确认口径。</figcaption></figure></details>
+        <aside class="speaker-note"><strong>演示顺序</strong><p>先点「半交换」，指着 P11 的谷说明布居被搬走了；再点「完整交换」，让大家同时盯住 P11 与相位；最后点「有失谐」，请他们回答门长和共振点为什么要配合调。另外提醒一句：|11⟩ 分量幅度太小的时候，相位读数没有意义。</p></aside>
+      </article>
+
+      <article id="frequency" class="chapter" hidden aria-labelledby="freq-title">
+        <p class="eyebrow">原理 · 工作点</p><h1 id="freq-title">选频点和门长</h1>
+        <p class="lead">CZ 门工作期间，要让低频比特的 f10 靠近高频比特的 f21。T1 扫频负责筛出候选点，最后由 XEB 决定哪一组更优。</p>
+        <div class="frequency-grid">
+          <div class="panel level-card"><h2>能级怎么对齐</h2>
+            <div class="levels" aria-label="低频比特 f10 与高频比特 f21 靠近"><div class="level low">比特 A 的门内 f10</div><div class="line-couple">交换共振初值</div><div class="level high">比特 B 的门内 f21</div></div>
+            <div class="math">f10<sub>high</sub> ≈ f<sub>CZ</sub> − α<sub>high</sub></div><p>本例高频比特静置 f10 ≈ 4.920 GHz，f21 ≈ 4.734 GHz，非简谐量约 −186 MHz。</p>
+          </div>
+          <div class="panel frequency-demo"><label for="freq-slider">CZ 标称频点 <output id="freq-v"></output></label><input id="freq-slider" type="range" min="4.59" max="4.65" step="0.001" value="4.620">
+            <div class="preset"><button type="button" data-freq="4.605">4.605</button><button type="button" data-freq="4.620">4.620</button><button type="button" data-freq="4.630">4.630</button><button type="button" data-freq="4.640">4.640</button></div>
+            <div class="freq-track" aria-hidden="true"><div class="t1-covered"></div><i class="dip one"></i><i class="dip two"></i><i id="freq-marker"></i></div><div class="freq-axis"><span>4.770</span><span>4.800</span><span>4.840 GHz</span></div>
+            <p class="freq-label"><b>高频比特的门内 f10 初估 <span id="high-freq">4.806</span> GHz</b><br><span id="freq-note" aria-live="polite"></span></p>
+            <p class="small">浅色区间是本次 T1 扫频覆盖到的范围，竖线标出约 4.813、4.824 GHz 两处损耗谷。</p>
+          </div>
+        </div>
+        <div class="callout"><strong>门长怎么比</strong><p>先固定一个频点，为不同门长分别找回归点与相位，用同一套 XEB 设置互相比；门长选定之后再回头对照几个邻近频点。一次只动一个变量。</p></div>
+        <aside class="speaker-note"><strong>这里最容易被追问</strong><p>“为什么还要试 4.605？”先点 4.630 与 4.640，让大家看到裸共振估计会落到已测损耗谷附近；再点 4.605，说明它的初估其实落在那张 T1 图的测量范围之外。所以结论只能是「XEB 实测更好」，不能直接说成「因为避开了某个损耗源」。</p></aside>
+      </article>
+
+      <article id="echo" class="chapter" hidden aria-labelledby="echo-title">
+        <p class="eyebrow">原理 · 条件相位</p><h1 id="echo-title">用 Echo 读相位</h1>
+        <p class="lead">在理想共振模型里，输入 <span class="ket">|11⟩</span> 打一发 CZ，布居只是交换了一个来回。想确认它留下的相位，就再跑一组 Echo：让两条分支先干涉，再读出结果。</p>
+        <section class="panel echo-sequence" aria-labelledby="echo-sequence-title">
+          <div class="echo-sequence-head"><h2 id="echo-sequence-title">跟着一组 Echo 走一遍</h2><code>acz.zpa_q_cz_echo(m=1)</code></div>
+          <p class="echo-instruction">执行这一行，程序会自动打两发 CZ，并在指定位置给两颗比特各打一发 X。<strong>X 是 π 微波脉冲，把 0 和 1 互换。</strong></p>
+          <div class="echo-timeline" aria-label="点击查看每个脉冲后的状态">
+            <button type="button" data-echo-step="0" aria-pressed="true">准备叠加态</button>
+            <button type="button" data-echo-step="1" aria-pressed="false">第一发 CZ</button>
+            <button type="button" data-echo-step="2" aria-pressed="false">两颗各打 X</button>
+            <button type="button" data-echo-step="3" aria-pressed="false">第二发 CZ</button>
+            <button type="button" data-echo-step="4" aria-pressed="false">两颗各再打 X</button>
+            <button type="button" data-echo-step="5" aria-pressed="false">半脉冲与读出</button>
+          </div>
+          <div class="echo-state-view" aria-live="polite">
+            <div class="echo-state-pair" id="echo-state-pair" data-change="prep">
+              <div><small>第一项</small><strong id="echo-path-a">＋|00⟩</strong></div><span aria-hidden="true">和</span><div><small>第二项</small><strong id="echo-path-b">＋|01⟩</strong></div>
+            </div>
+            <div class="echo-state-explanation"><strong id="echo-step-title">只给比特 A 打准备半脉冲</strong><p id="echo-step-detail">从 00 开始，比特 B 保持 0，比特 A 形成 0 和 1 的叠加。两项都在这两颗比特上。</p></div>
+          </div>
+          <div class="echo-sequence-foot"><p>理想 π 相位示意。状态按比特 B、比特 A 顺序写，省略归一化系数和共同相位。</p><button type="button" class="quiet" id="echo-advance">下一步</button></div>
+        </section>
+        <details><summary>为什么要打两发 CZ？</summary><p>第一发让比特 A 的两项都在比特 B 为 0 时演化。两颗各打 X 后，比特 B 变成 1，比特 A 的两项互换，第二发的相位贡献在比较时反向计入。这样，两条路径都经历了每颗比特的 0 和 1，局部相位在做差时抵消。只有一条路径经过一次 11，留下单发 CZ 的条件相位。</p></details>
+        <div class="instrument">
+          <div class="controls panel"><h2>相位差一点，读数会变多少？</h2><label for="phase-slider">离目标 180° 的偏差 <output id="phase-v"></output></label><input id="phase-slider" type="range" min="-180" max="180" step="1" value="0">
+            <p class="echo-phase-readout">单发 CZ 的条件相位 <strong id="echo-actual">180°</strong></p>
+            <fieldset><legend>重复多少组 Echo</legend><div class="preset" id="echo-choices"><button type="button" data-echo="1" aria-pressed="true">m = 1</button><button type="button" data-echo="3" aria-pressed="false">m = 3</button><button type="button" data-echo="5" aria-pressed="false">m = 5</button></div><p class="small" id="echo-depth-count">1 组，共调用 2 发 CZ</p></fieldset>
+            <p class="small">试着把偏差拖到 20°，再切换 m。重复次数多，小偏差更明显，也会出现别的峰。</p>
+          </div>
+          <div class="plot-panel panel"><div class="plot-head"><h2>末尾读到 0 的概率</h2></div><div class="legend"><span class="blue-key">当前 m 的理想曲线</span><span class="mark-key">当前偏差</span></div><canvas id="echo-plot" class="plot" role="img" aria-label="Echo 读到 0 的概率与条件相位偏差的关系"></canvas><div class="metrics"><div><small>理想读出 P₀</small><strong id="echo-p">—</strong></div><div><small>累积相位偏差</small><strong id="echo-d">—</strong></div></div></div>
+        </div>
+        <div class="callout"><strong>真机怎么找 180°</strong><p><code>zpa_q_cz_echo</code> 在每个 qubit Z 扫点反复跑序列，只在末尾读出。先用 m=1 找 P₀ 峰，再用 m=3、5 沿同一分支细调。峰的位置用来选点，峰高还受制备、读出和退相干影响。</p></div>
+        <details><summary>看理想读出公式</summary><p class="math">P₀ = [1 + cos(mδ)] / 2</p><p>δ 是单发 CZ 相对 180° 的偏差，m 是 Echo 组数。每组两发 CZ 产生一次条件相位比较。</p></details>
+        <details><summary>展开：完整 Echo 脉冲时序</summary><figure><svg viewBox="0 0 640 250" role="img" aria-label="Echo 脉冲时序：两发 CZ 之间与之后各打一组 X 脉冲，最后半脉冲读出"><line x1="130" y1="16" x2="634" y2="210" stroke="var(--qm-border)" stroke-width="1"/><text x="118" y="39" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">比特 A 的 Z</text><line x1="130" y1="34" x2="634" y2="34" stroke="var(--qm-border)" stroke-width="1"/><rect x="186" y="24" width="56" height="20" rx="2" fill="var(--qm-accent)" opacity="0.85"/><text x="118" y="73" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">比特 B 的 Z</text><line x1="130" y1="68" x2="634" y2="68" stroke="var(--qm-border)" stroke-width="1"/><rect x="186" y="58" width="56" height="20" rx="2" fill="var(--qm-accent)" opacity="0.85"/><text x="118" y="107" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">耦合器 Z</text><line x1="130" y1="102" x2="634" y2="102" stroke="var(--qm-border)" stroke-width="1"/><rect x="186" y="92" width="56" height="20" rx="2" fill="var(--qm-accent)" opacity="0.85"/><rect x="354" y="92" width="56" height="20" rx="2" fill="var(--qm-accent)" opacity="0.85"/><text x="118" y="141" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">比特 A 的 X</text><line x1="130" y1="136" x2="634" y2="136" stroke="var(--qm-border)" stroke-width="1"/><rect x="254" y="126" width="30" height="20" rx="2" fill="var(--qm-warn)" opacity="0.9"/><rect x="478" y="126" width="30" height="20" rx="2" fill="var(--qm-warn)" opacity="0.9"/><text x="118" y="175" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">比特 B 的 X</text><line x1="130" y1="170" x2="634" y2="170" stroke="var(--qm-border)" stroke-width="1"/><rect x="254" y="160" width="30" height="20" rx="2" fill="var(--qm-warn)" opacity="0.9"/><rect x="478" y="160" width="30" height="20" rx="2" fill="var(--qm-warn)" opacity="0.9"/><text x="118" y="209" fill="var(--qm-text-dim)" font-size="12" text-anchor="end">读出</text><line x1="130" y1="204" x2="634" y2="204" stroke="var(--qm-border)" stroke-width="1"/><rect x="578" y="194" width="26" height="20" rx="2" fill="var(--qm-ok)" opacity="0.8"/><text x="158.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">准备</text><text x="214.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">CZ₁</text><text x="270.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">X</text><text x="382.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">CZ₂</text><text x="494.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">X</text><text x="606.0" y="228" fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">读出</text></svg><figcaption>本页自绘的 Echo 时序：两发 CZ 之间、之后各有一组 X 脉冲，末尾半脉冲把相位差转成读出概率差。</figcaption></figure></details>
+        <aside class="speaker-note"><strong>怎么讲这一段</strong><p>“全程只用到两颗比特。<code>zpa_q_cz_echo</code> 里已经包含 X 脉冲。先点「两颗各打 X」，大家看 00 变成 11、01 变成 10；再点第二发 CZ，只有 11 那一项带上负号；接着翻回来，最后用半脉冲把这个负号变成读数差别。”</p><p>之后把偏差拖到 20°，在 m=1、3、5 之间切换，让大家看小偏差如何变明显。若被问「为什么要两发」，展开上面的说明，比较 φ₀₀+φ₁₁ 与 φ₀₁+φ₁₀。</p></aside>
+      </article>
+
+      <article id="workflow" class="chapter" hidden aria-labelledby="workflow-title">
+        <p class="eyebrow">实验 · 单门校准</p><h1 id="workflow-title">照着实验流程走</h1>
+        <p class="lead">下面给出的是在测量会话（IPython）里执行的命令序列，先核对门名再动手。网页上的按钮只负责把命令复制出来，真正的采集仍在会话中完成。</p>
+        <div class="stepper" aria-label="校准步骤"><button type="button" data-step="0" aria-pressed="true">准备与建门</button><button type="button" data-step="1" aria-pressed="false">交换粗调</button><button type="button" data-step="2" aria-pressed="false">Echo 与幅度</button><button type="button" data-step="3" aria-pressed="false">精调相位</button><button type="button" data-step="4" aria-pressed="false">独立验收</button></div>
+        <section class="lab-card panel" aria-live="polite"><div><h2 id="lab-title"></h2><p id="lab-purpose"></p><div class="look"><strong>图上看哪里</strong><p id="lab-look"></p></div><div class="look"><strong>什么时候进入下一步</strong><p id="lab-next"></p></div></div><div class="code-side"><div class="code-top"><span>IPython</span><button id="copy-lab" type="button">复制命令</button></div><pre id="lab-code" tabindex="0"></pre><p id="lab-prereq" class="small"></p></div></section>
+        <details><summary>展开：P2 随幅度变化的示意</summary><figure><svg viewBox="0 0 640 250" role="img" aria-label="P2 随耦合器幅度变化的示意曲线，最低点为候选幅度">
+  <g stroke="var(--qm-border)" stroke-width="1">
+    <line x1="52" y1="206" x2="616" y2="206"/><line x1="52" y1="20" x2="52" y2="206"/>
+  </g>
+  <g fill="var(--qm-text-mute)" font-size="11" text-anchor="end">
+    <text x="44" y="26">高</text><text x="44" y="206">低</text>
+  </g>
+  <path d="M52.0 20.0 L56.7 23.1 L61.4 26.3 L66.1 29.3 L70.8 32.4 L75.5 35.4 L80.2 38.4 L84.9 41.4 L89.6 44.3 L94.3 47.2 L99.0 50.1 L103.7 52.9 L108.4 55.7 L113.1 58.5 L117.8 61.2 L122.5 64.0 L127.2 66.6 L131.9 69.3 L136.6 71.9 L141.3 74.5 L146.0 77.1 L150.7 79.6 L155.4 82.1 L160.1 84.6 L164.8 87.0 L169.5 89.5 L174.2 91.8 L178.9 94.2 L183.6 96.5 L188.3 98.8 L193.0 101.1 L197.7 103.3 L202.4 105.5 L207.1 107.7 L211.8 109.8 L216.5 111.9 L221.2 114.0 L225.9 116.0 L230.6 118.0 L235.3 120.0 L240.0 122.0 L244.7 123.9 L249.4 125.8 L254.1 127.7 L258.8 129.5 L263.5 131.3 L268.2 133.1 L272.9 134.8 L277.6 136.5 L282.3 138.2 L287.0 139.9 L291.7 141.5 L296.4 143.1 L301.1 144.6 L305.8 146.1 L310.5 147.6 L315.2 149.1 L319.9 150.5 L324.6 152.0 L329.3 153.3 L334.0 154.7 L338.7 156.0 L343.4 157.3 L348.1 158.5 L352.8 159.8 L357.5 160.9 L362.2 162.1 L366.9 163.2 L371.6 164.3 L376.3 165.4 L381.0 166.5 L385.7 167.5 L390.4 168.4 L395.1 169.4 L399.8 170.3 L404.5 171.2 L409.2 172.1 L413.9 172.9 L418.6 173.7 L423.3 174.4 L428.0 175.2 L432.7 175.9 L437.4 176.6 L442.1 177.2 L446.8 177.8 L451.5 178.4 L456.2 179.0 L460.9 179.5 L465.6 180.0 L470.3 180.4 L475.0 180.9 L479.7 181.3 L484.4 181.6 L489.1 182.0 L493.8 182.3 L498.5 182.6 L503.2 182.8 L507.9 183.0 L512.6 183.2 L517.3 183.4 L522.0 183.5 L526.7 183.6 L531.4 183.7 L536.1 183.7 L540.8 183.7 L545.5 183.7 L550.2 183.6 L554.9 183.5 L559.6 183.4 L564.3 183.3 L569.0 183.1 L573.7 182.9 L578.4 182.6 L583.1 182.4 L587.8 182.1 L592.5 181.7 L597.2 181.4 L601.9 181.0 L606.6 180.6 L611.3 180.1 L616.0 179.6" fill="none" stroke="var(--qm-accent)" stroke-width="2.5"/>
+  <line x1="539.1" y1="20" x2="539.1" y2="206" stroke="var(--qm-warn)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <circle cx="539.1" cy="183.7" r="5" fill="var(--qm-warn)"/>
+  <text x="549.1" y="187.7" fill="var(--qm-text-dim)" font-size="12">候选幅度（曲线最低点）</text>
+  <g fill="var(--qm-text-mute)" font-size="11" text-anchor="middle">
+    <text x="52" y="224">0</text><text x="334.0" y="224">耦合器幅度</text><text x="616" y="224">大</text>
+  </g>
+  <text x="52" y="14" fill="var(--qm-text-mute)" font-size="11">随机序列结束时的高频比特布居 P2</text>
+</svg><figcaption>本页自绘的示意：随机序列结束时高频比特的 P2 随耦合器幅度变化，曲线最低点是候选幅度。注意 P2 只是筛选指标，最终仍要回到 XEB 做验收。</figcaption></figure></details>
+        <aside class="speaker-note"><strong>现场怎么安排</strong><p>先展示已保存的门名。设备允许演示时，挑一条副本跑一次 m=1 的 echo 或幅度扫描；采集进行中让大家先预判该看峰还是看谷。整条门不必在现场从零调到 98%，耗时的环节可以切到历史数据来讲。</p></aside>
+      </article>
+
+      <article id="benchmark" class="chapter" hidden aria-labelledby="bench-title">
+        <p class="eyebrow">实验 · XEB 验收</p><h1 id="bench-title">同一条门，只改一个幅度</h1>
+        <p class="lead">下面是一组 4.605 GHz、40 ns 门参数下的对照。选一轮实测数据，把 CZ 与 reference 的误差代入，看能不能够到 98%。</p>
+        <div class="benchmark-grid">
+          <div class="panel bench-data"><h2>选一轮数据</h2><div class="bench-picks" id="bench-picks"><button type="button" data-bench="before" aria-pressed="true"><span>原幅度</span><small>对照轮</small></button><button type="button" data-bench="candidate" aria-pressed="false"><span>1.209 首轮</span><small>候选轮</small></button><button type="button" data-bench="repeat" aria-pressed="false"><span>1.209 复测</span><small>复测轮</small></button></div>
+            <div class="bench-inputs"><label for="cycle-input">CZ 周期误差（%）<input id="cycle-input" type="number" min="0" max="99" step="0.001" value="3.566"></label><label for="ref-input">同轮 reference（%）<input id="ref-input" type="number" min="0" max="99" step="0.001" value="0.350"></label></div>
+            <div class="formula"><div>e<sub>CZ</sub> = (e<sub>cycle</sub> − e<sub>ref</sub>) / (1 − e<sub>ref</sub>)</div><div>F<sub>avg</sub> = 1 − 0.8 × e<sub>CZ</sub></div></div>
+          </div>
+          <div class="panel bench-result" aria-live="polite"><p>平均 CZ 门保真度估计</p><strong id="fidelity">97.42%</strong><div id="verdict" class="verdict">低于 98%</div><div class="scale"><i id="fidelity-marker"></i><b></b></div><div class="scale-label"><span>96%</span><span>98% 验收线</span><span>100%</span></div><p>参考校正后 CZ Pauli 误差 <b id="pauli-error">3.227%</b></p><p class="bench-help" id="bench-help">两种幅度使用同一条门和相同的 XEB 深度设置。</p></div>
+        </div>
+        <div class="callout"><strong>验收规则</strong><p>每一轮都要配自己的 reference。候选幅度先临时覆盖到门上看效果，复测同样过线之后才写回。本例 1.209 的两轮结果分别是 <b>98.36%</b> 和 <b>98.33%</b>。</p></div>
+        <details><summary>展开：三组验收结果对照</summary><figure><svg viewBox="0 0 640 250" role="img" aria-label="三组验收结果的平均 CZ 保真度对照，98% 为验收线">
+  <line x1="60" y1="80.0" x2="616" y2="80.0" stroke="var(--qm-ok)" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="616" y="72.0" fill="var(--qm-ok)" font-size="11" text-anchor="end">98% 验收线</text>
+  <rect x="100" y="114.8" width="110" height="85.2" rx="2" fill="var(--qm-warn)" opacity="0.85"/>
+  <text x="155.0" y="106.8" fill="var(--qm-text)" font-size="12" text-anchor="middle">97.42%</text>
+  <text x="155.0" y="218" fill="var(--qm-text-mute)" font-size="12" text-anchor="middle">原幅度</text>
+  <rect x="275" y="58.4" width="110" height="141.6" rx="2" fill="var(--qm-accent)" opacity="0.85"/>
+  <text x="330.0" y="50.4" fill="var(--qm-text)" font-size="12" text-anchor="middle">98.36%</text>
+  <text x="330.0" y="218" fill="var(--qm-text-mute)" font-size="12" text-anchor="middle">候选首轮</text>
+  <rect x="450" y="60.2" width="110" height="139.8" rx="2" fill="var(--qm-accent)" opacity="0.85"/>
+  <text x="505.0" y="52.2" fill="var(--qm-text)" font-size="12" text-anchor="middle">98.33%</text>
+  <text x="505.0" y="218" fill="var(--qm-text-mute)" font-size="12" text-anchor="middle">候选复测</text>
+  <line x1="60" y1="200.0" x2="616" y2="200.0" stroke="var(--qm-border)" stroke-width="1"/>
+  <text x="60" y="240" fill="var(--qm-text-mute)" font-size="11">同一验收口径下的平均 CZ 保真度估计（纵轴自 96% 起）</text>
+</svg><figcaption>本页自绘的对照示意：同一口径下三组的平均 CZ 保真度，98% 为验收线。实际估算使用同轮的两比特联合 reference，并按乘性衰减模型扣除单比特背景。</figcaption></figure></details>
+        <aside class="speaker-note"><strong>先算后点</strong><p>先把复测轮的两个数（2.400% 与 0.318%）写在黑板上，让大家自己估一遍，再点「1.209 复测」对照。若有人报出 98.44%，说明他用的是两颗单比特 reference 的另一种口径——比较候选时请统一用联合 reference。</p></aside>
+      </article>
+
+      <article id="practice" class="chapter" hidden aria-labelledby="practice-title">
+        <p class="eyebrow">实验 · 实操</p><h1 id="practice-title">做一组可复验的对照</h1>
+        <p class="lead">拿一条已经调好的门当起点。每轮只改一个变量，把对照与候选各存一对数据，最后说清楚判断依据。</p>
+        <div class="practice-grid"><div class="panel"><h2>实操记录</h2><label><input type="checkbox"> 核对目标门名与试调用的副本</label><label><input type="checkbox"> 写下唯一改动的参数和旧值</label><label><input type="checkbox"> 记录同一轮的 CZ 与 reference 编号</label><label><input type="checkbox"> 算校正后误差并判断是否复测</label><p class="small">记录只在本页保留。</p></div>
+          <div class="panel questions"><h2>读图练习</h2><details><summary>P11 回到峰顶，能直接报 CZ 调好了吗？</summary><p>先做 echo 确认条件相位，再补局部相位，并用独立 XEB 验收。</p></details><details><summary>P2 最小值贴到扫描边界，下一步怎么做？</summary><p>把边缘点作为候选。用同一条门和同口径的 XEB 对照旧幅度，过线后复测，再考虑写回。</p></details><details><summary>reference 也变了，两轮还能直接比吗？</summary><p>先配对各自 reference 算校正值。若共享读出或频率设置改变较多，先在相同条件下重测对照。</p></details></div></div>
+        <section class="panel exercise"><h2>小练习 · 先预测，再看证据</h2><p>固定 4.605 GHz 与 40 ns。三态扫描在边界附近给出较低的 P2，候选幅度为 1.209。接下来先做哪一步？</p><div class="preset"><button type="button" data-exercise="write" aria-pressed="false">直接保存幅度</button><button type="button" data-exercise="compare" aria-pressed="false">测原值与候选的 XEB</button><button type="button" data-exercise="frequency" aria-pressed="false">同时改频点再测</button></div><p id="exercise-feedback" class="small" aria-live="polite">选好后，回到验收页用实测数据算两组保真度。</p></section>
+        <aside class="speaker-note"><strong>三小时场次安排</strong><dl class="agenda"><dt>0–25 分钟</dt><dd>讲前四节。每个动画都先让听众预测结果，再动手操作。</dd><dt>25–70 分钟</dt><dd>进入实验部分，演示一轮测量与读图。采集慢时先展示历史结果。</dd><dt>70–80 分钟</dt><dd>休息。</dd><dt>80–150 分钟</dt><dd>各组做一次单变量对照。设备不足时直接给出已有的 XEB 误差，让他们比较并解释。</dd><dt>150–180 分钟</dt><dd>每组用一句话汇报：改了什么、是否过线、怎么验证。最后统一答疑。</dd></dl><p>原因还没定论时可以直接说：“这次对照只能说明参数 A 比 B 好。要区分是泄漏、相位还是退相干，还需要分别做对应的诊断。”</p></aside>
+        <div class="refs">延伸阅读（公开文献）：<a href="https://doi.org/10.1103/PhysRevX.11.021058" target="_blank" rel="noopener">可调耦合器 CZ 的条件相位</a> · <a href="https://arxiv.org/abs/1910.11333" target="_blank" rel="noopener">XEB 误差的定义与用法</a> · <a href="https://arxiv.org/abs/1907.02510" target="_blank" rel="noopener">双比特门 XEB 误差预算</a></div>
+      </article>
+      <article id="sync-prep" class="chapter" hidden aria-labelledby="sync-prep-title">
+        <p class="eyebrow">同步 CZ · 准备</p><h1 id="sync-prep-title">同一层里的门，要一起测</h1>
+        <p class="lead">几条门同时执行时，单比特微波可能串到邻居，控制脉冲到达的时间也可能不一致。先把控制环境确认清楚，再谈分组、扫频和按层标定。</p>
+        <div class="sync-pair">
+          <section class="panel controls">
+            <h2>XY 串扰怎么抵消</h2><p>在目标比特上，泄漏过来的微波与补偿微波按复振幅相加。试着把残余调到零。</p>
+            <label for="xy-amp">补偿幅度 / 泄漏幅度 <output id="xy-amp-v">70%</output></label><input id="xy-amp" type="range" min="0" max="150" value="70">
+            <label for="xy-phase">补偿相对相位 <output id="xy-phase-v">120°</output></label><input id="xy-phase" type="range" min="0" max="360" value="120">
+            <div class="legend"><span class="blue-key">泄漏</span><span class="warm-key">补偿</span><span class="mark-key">矢量和</span></div>
+            <canvas class="sync-vector" id="xy-vector" role="img" aria-label="XY 泄漏驱动、补偿驱动与残余驱动的相量图"></canvas>
+            <div class="sync-readout"><span>剩余驱动 <strong id="xy-residual">—</strong></span><button type="button" class="quiet" id="xy-null">试等幅反相</button></div>
+            <p class="small">比例以未补偿时的泄漏幅度为基准。图中的零点是理想相量模型的结果，实际要按源比特与目标比特逐对测量。<a href="https://arxiv.org/abs/2603.11018" target="_blank" rel="noopener">同步微波串扰的实验方法</a></p>
+          </section>
+          <section class="panel controls">
+            <h2>时延怎么影响脉冲重叠</h2><p>先对齐单比特 XY 与 qubit Z，再对齐 qubit Z 与 coupler Z。下面滑块演示第二组的相对时差。</p>
+            <label for="sync-delay">coupler Z 相对时延 <output id="sync-delay-v">+12 ns</output></label><input id="sync-delay" type="range" min="-24" max="24" value="12">
+            <div class="delay-lanes" role="img" aria-label="比特 Z 与耦合器 Z 脉冲时间示意">
+              <div class="delay-line"><span>qubit Z</span><div><i class="qubit-pulse"></i></div></div>
+              <div class="delay-line"><span>coupler Z</span><div><i class="coupler-pulse" id="coupler-pulse"></i></div></div>
+              <div class="delay-line"><span>重叠</span><div><i class="shared-pulse" id="shared-pulse"></i></div></div>
+            </div>
+            <div class="sync-readout"><span>示意重叠 <strong id="sync-overlap">—</strong></span><button type="button" class="quiet" id="delay-align">把时延归零</button></div>
+            <p class="small">示例用两段等长的 40 ns 方波。真机上看延时扫描的拟合中心并复测，写入与否由本机流程决定。</p>
+          </section>
+        </div>
+        <details><summary>展开串扰与时延的测量命令</summary>
+          <p>先扫补偿幅度、再扫补偿相位，随后用检查函数确认补偿是否生效；拟合可靠之后才把参数写回，并在这一轮测量里打开 <code>auto_config["correctX"] = True</code>。下面示例中的 <code>source_qubit</code> 与 <code>target_qubit</code> 是比特对象，<code>qubit_name</code>、<code>coupler_name</code> 是已配置好的名字。</p>
+          <pre class="sync-code"><code># 1) 串扰：先扫补偿幅度，再扫补偿相位
+xxt = XYCrossTalkAuto(session, [target_qubit], source_qubit=source_qubit)
+xxt.find_cross_talk_amplitude()
+xxt.find_cross_talk_phase()
+xxt.check_residual()          # 残余足够小才继续
+
+# 2) 时延：先对齐 XY 与 qubit Z，再对齐 qubit Z 与 coupler Z
+timing = ChipTiming(session, chip_info, chip, source=qubit_name)
+timing.align_xy_to_qubit_z(qubit_name, write=False)    # 先看图
+timing.align_coupler_to_qubit_z([(qubit_name, coupler_name)], write=False)</code></pre>
+          <p class="small">时延对齐按本机测量流程执行，先用只看不写的方式确认拟合结果。耦合器侧的时延测量依赖已知的 <code>critical_zpa</code> 与 <code>bias_z</code>；涉及换频时，<code>freq_move_to</code> 要按本机频率标定和相邻跃迁来选。</p>
+        </details>
+        <aside class="speaker-note"><strong>怎么讲这一节</strong><p>“单条 CZ 调好之后，几条一起跑，环境就变了。先问两个问题：微波有没有打到旁边？门需要的那几路脉冲是不是真的同时到达？左边演示幅相补偿，右边演示时间错位。这两项验过，再讨论门频点。”</p><p>如果现场只讲同步 CZ 的概览，可以用 15 分钟讲演示与分组，再用 10 分钟讲按层验收。设备空闲时挑一层做演示，其余层看历史数据。</p></aside>
+      </article>
+
+      <article id="sync-frequency" class="chapter" hidden aria-labelledby="sync-freq-title">
+        <p class="eyebrow">同步 CZ · 分组与选频</p><h1 id="sync-freq-title">先排出能并行的门，再选一组频点</h1>
+        <p class="lead">同一层里的 CZ 两两端点必须互斥；扫频批次还要避开部分对角近邻。拿到候选之后，按目标电路的执行层挑出频率组合，再用实测验证整组表现。</p>
+        <section class="panel grouping"><h2>点击耦合器，排一层 CZ</h2><p>先选 cAB，再点 cBC 试试。接着找一个和 cAB 端点不重叠的门。</p>
+          <div class="group-chain" aria-label="六个比特的演示链"><span>qA</span><button type="button" data-coupler="cAB" aria-pressed="false">cAB</button><span>qB</span><button type="button" data-coupler="cBC" aria-pressed="false">cBC</button><span>qC</span><button type="button" data-coupler="cCD" aria-pressed="false">cCD</button><span>qD</span><button type="button" data-coupler="cDE" aria-pressed="false">cDE</button><span>qE</span><button type="button" data-coupler="cEF" aria-pressed="false">cEF</button><span>qF</span></div>
+          <div class="sync-readout"><span>这一层 <strong id="group-selected">还没选门</strong></span><button type="button" class="quiet" id="group-clear">清空</button></div>
+          <p class="small" id="group-feedback" aria-live="polite">链图用于演示共享比特检查。真机上的扫频批次由芯片拓扑生成。</p>
+        </section>
+        <section class="panel controls sync-frequency"><h2>选频演示 · 单门低误差点会撞在一起吗？</h2>
+          <p>这组示例里，A 在 4.620 GHz 单独测最好；B 固定时，它门内有一条旁观跃迁落在 4.623 GHz。拖动 A，观察两者的间隔变化。</p>
+          <label for="layer-frequency">A 的候选频率 <output id="layer-frequency-v">4.620 GHz</output></label><input type="range" id="layer-frequency" min="4600" max="4640" value="4620">
+          <div class="layer-track" aria-hidden="true"><i id="layer-marker"></i><b></b></div><div class="freq-axis"><span>4.600</span><span>4.620</span><span>4.640 GHz</span></div>
+          <div class="sync-readout"><span>与旁观跃迁间隔 <strong id="layer-gap">—</strong></span><span id="layer-frequency-feedback" aria-live="polite"></span></div>
+          <p class="small">蓝线代表 A，橙线代表 B 的旁观跃迁。这只是示意频谱；实际要用门内跃迁与耦合关系逐条评估，最后验收同步 XEB。<a href="https://arxiv.org/html/1910.11333v2#S6.SS2.SSS4" target="_blank" rel="noopener">多比特工作频率的优化思路</a></p>
+        </section>
+        <details><summary>展开分组和扫频命令</summary>
+          <p>示例用 45 ns 门长与两侧各 5 ns 的 padding。先确认试扫目录里已经初始化好门模板与 <code>CZ_name</code>。<code>df_lim</code> 是相对各自中心的偏移范围，实际扫窗还要与两颗比特的标定范围取交集。</p>
+          <pre class="sync-code"><code>scan_batches = cz_scan.generate_scan_batches(
+    session, chip, couplers=list(chip.couplers), df_lim=[-0.1, 0.1])
+for index, batch in enumerate(scan_batches):
+    print(index, batch["gates"])
+
+batch = scan_batches[0]
+scan = cz_scan.optimize_frequency(
+    session, chip_info, chip, coupler_names=list(batch["gates"]),
+    start_frequency=batch["gates"], df_lim=batch["df_lim"],
+    max_step=0.01, path_prefix=["cz_sweep"],
+    gate_length=45, gate_padding=[5, 5],
+    write_gate_name=False, collect=True,
+    label=f"pattern_{index}", **auto_config)</code></pre>
+          <p class="small">逐批确认曲线形态、频点覆盖范围与拟合失败标记，再用各批实际的选频扫描记录汇总选频输入。</p>
+          <pre class="sync-code"><code>cz_scan.save_cz_scan(data, dataset_ids=scan_dataset_ids,
+                     path=scan_file, chip=chip)</code></pre>
+        </details>
+        <aside class="speaker-note"><strong>两种「分组」要分清</strong><p>“扫频批次是为了高效、少干扰地拿到候选；电路执行层是回到目标线路，看哪些门真的要一起打开。先拿候选曲线，再按实际的层去挑组合——把单门误差最小的点拼在一起，一起跑时反而可能出现频谱冲突。”</p></aside>
+      </article>
+
+      <article id="sync-calibrate" class="chapter" hidden aria-labelledby="sync-cal-title">
+        <p class="eyebrow">同步 CZ · 按层标定</p><h1 id="sync-cal-title">一层一张门表，保留每次的独立复测</h1>
+        <p class="lead">用扫描得到的候选点挑出目标层的频率组合。组合定下来以后，把这一层的 <code>{coupler: 门名}</code> 交给同步标定入口。</p>
+        <div class="sync-stages" aria-label="同步校准顺序">
+          <div class="panel"><h2>准备与粗调</h2><p>对本层比特做 <code>iqraw</code> 与 <code>set_f10</code>，依次找半周期、比特 Z 回归峰和耦合器回归峰。</p></div>
+          <div class="panel"><h2>幅度和条件相位</h2><p>用 <code>echo m=1</code> 定下分支，切到三态读出做 <code>zpa_c_xeb</code>，恢复读出后再做 <code>echo m=3、5</code>。</p></div>
+          <div class="panel"><h2>局部相位和验收</h2><p>接着做 <code>floquet_sq_phase</code> 与 <code>sq_phase_xeb</code>。拟合有效之后，用固定参数另采一轮同步 XEB。</p></div>
+        </div>
+        <details open><summary>按已有门表重调一层</summary>
+          <p>如果已经有选频结果，可以直接取回本层的门表。先确认选频与标定用的是同一个测量会话。</p>
+          <pre class="sync-code"><code>assert result["status"] == "complete"
+assert session.id == result["session_id"]
+layer_id = 0
+gates = dict(result["active_gates"][layer_id])
+cz_path_prefix = ["cz_trial"]
+print(cz_path_prefix, gates)
+
+cal = cz_scan.calibrate_cz_layer(
+    session, chip_info, chip, gates=gates, path_prefix=cz_path_prefix,
+    label=f"layer{layer_id} recalibration", **auto_config)
+print(cal["phase_dataset"], cal["xeb_dataset"], cal["invalid_phase"])</code></pre>
+          <p class="small">按层标定入口会更新本层的读出、静置频率与工作门参数。需要保留基准时，先按实验室现有流程复制一份门参数；<code>path_prefix</code> 指向本次标定存放数据的目录。相位拟合无效时 <code>xeb_dataset</code> 为 <code>None</code>。</p>
+        </details>
+        <details><summary>从扫描结果开始做联合选频</summary>
+          <p><code>target_layers</code> 是目标电路的层，每层是一组耦合器名或门表；<code>registry</code> 是当前的门登记表，<code>scan_file</code> 指向上一步汇总出来的扫描文件。</p>
+          <pre class="sync-code"><code>result = run_scanned_cz(
+    session, chip_info, chip, target_layers, registry,
+    auto_config=auto_config, scan_data=scan_file,
+    source="cz_sweep", destination="cz_trial")</code></pre>
+          <p class="small">这个入口会依次做选频、量测、重调与独立验证，耗时随层数和候选轮次增加。<code>status</code> 变为完成之后，重点看独立验收结果以及每条门各自的表现。</p>
+        </details>
+        <aside class="speaker-note"><strong>现场指给他们看的四样东西</strong><p>本层的门表、标定数据存放目录、相位标定编号、独立复测编号。然后补充：“如果已经有可以复用的频点，就从重调本层开始；要检验并行带来的变化，就保持门表和标定参数不变，分别做单独测量与同步测量。”</p></aside>
+      </article>
+
+      <article id="sync-xeb" class="chapter" hidden aria-labelledby="sync-xeb-title">
+        <p class="eyebrow">同步 CZ · XEB 验收</p><h1 id="sync-xeb-title">看每条门，挑掉队的那一条</h1>
+        <p class="lead">门参数保持不变，比较单独执行与同层同时执行时的 XEB。同步误差上升说明并行环境带来了影响，下一步用单变量对照去找原因。</p>
+        <div class="sync-pair">
+          <section class="panel sync-example"><h2>课堂示例 · 同层三条门</h2><div class="preset" aria-label="测量模式"><button type="button" data-layer-mode="isolated" aria-pressed="true">逐条测量</button><button type="button" data-layer-mode="parallel" aria-pressed="false">同步测量</button></div>
+            <div id="layer-bars" class="layer-bars" role="list" aria-label="每条门平均保真度"></div>
+            <p class="small" id="layer-mode-feedback" aria-live="polite"></p>
+          </section>
+          <section class="panel sync-example"><h2>这一层怎么排查</h2><ol><li>先看并行单比特 reference 与相位拟合的状态。</li><li>判断是哪条门变差。保持其他门的频率与门长不变，只替换掉队那条门的候选频点。</li><li>重调受影响的那条门，再按原来的层一起复测，并检查邻居是否也变差。</li></ol><p class="small">对照时要保证深度、抽样设置与 reference 口径一致。逻辑层验证的背景可参考 <a href="https://arxiv.org/html/1910.11333v2#S6.SS3.SSS5" target="_blank" rel="noopener">并行层的 XEB</a>。</p></section>
+        </div>
+        <details><summary>用同一套参数采集逐条和同步对照</summary>
+          <pre class="sync-code"><code>def measure_layer(gate_map, label):
+    scz = cz_scan.AutoCZ(session, list(gate_map), chip_info, chip,
+                         gate_name=gate_map, path_prefix=cz_path_prefix)
+    return scz.run_xeb(depths=[10, 30, 60, 100, 150, 200], shots=30,
+                       reference=False, label=label, **auto_config).dataset.num
+
+ds_parallel = measure_layer(gates, "parallel")
+ds_isolated = {c: measure_layer({c: g}, f"isolated {c}")
+               for c, g in gates.items()}
+qnames = [q for c in gates for q in chip.adjacent_device(c)]
+ds_sq = sq.XEB(session, build_qubits(qnames, chip_info), **auto_config).dataset.num</code></pre>
+          <p class="small">三组采集使用同一套测量配置。并行的单比特数据为同步 CZ 提供参考；要精确比较校正后的逐门保真度，逐条模式也要采对应的单比特参考。深度与抽样次数既可以走配置，也可以显式传参，但只传一次。</p>
+        </details>
+        <details><summary>展开看图和扣单比特误差的命令</summary>
+          <pre class="sync-code"><code>from analysis import xeb as xeb_analysis
+
+xeb_analysis.XEB_smt_CZ(data, cz_dataset_id)
+sq_error, cz_error = xeb_analysis.XEB_smt_SQ_CZ_error(
+    data, cz_dataset_ids, dataset_SQ=sq_dataset_id)
+f_avg = {c: 100 * (1 - 0.8 * e) for c, e in cz_error.items()}
+print(f_avg)</code></pre>
+          <p>编号取自本次采集记录，需要在对应的测量会话里打开。<code>XEB_smt_CZ</code> 给出每条门的周期误差，<code>XEB_smt_SQ_CZ_error</code> 用同步单比特 XEB 中两端比特各自的误差做乘法背景校正。</p>
+          <p class="math">e<sub>CZ</sub> = 1 − (1 − e<sub>cycle</sub>) / [(1 − e<sub>A</sub>)(1 − e<sub>B</sub>)]　　F<sub>avg</sub> = 1 − 0.8 e<sub>CZ</sub></p>
+          <p class="small">每一轮固定一种参考口径。估计依赖乘性衰减模型，表中的保真度是逐门估计，误差预算的推导见 <a href="https://arxiv.org/abs/1907.02510" target="_blank" rel="noopener">双比特门的 XEB 误差预算</a>。</p>
+        </details>
+        <details><summary>历史案例 · 一条门拖后腿时怎么换频</summary>
+          <p>有一种常规做法叫「换频修复」：逐个测偏移候选，每轮保持其他门的标称频率、门长与分组不变，重新标定整层的工作参数，再对整层做一次独立复测。结果过线之后才更新当前使用的门，讲课时可以在试调目录里演示这个流程。</p>
+        </details>
+        <aside class="speaker-note"><strong>让学员自己做决定</strong><p>先逐条测，再切到同步。提问：“哪一条掉得最明显？这张图能直接确定是 XY 串扰吗？”请他们列出下一组单变量对照，并说清要记录哪两个编号。图中的数值仅用于读图练习。</p></aside>
+      </article>
+
+      <footer class="lesson-nav"><button type="button" class="quiet" id="previous">上一节</button><span id="page-count" aria-live="polite">1 / 11</span><button type="button" class="primary" id="next">进入交换演示</button></footer>
+      <aside class="lesson-credits">
+        <strong>致谢</strong>
+        <p>本教案的原始素材由 <b>逻辑比特</b> 分享并授权改写。本页面在其基础上由 QMClaw 团队重新组织文字、示例与图示，并按 QMClaw 前端风格重制；文中链接的公开文献仅作知识出处引用。</p>
+      </aside>
+    </main>
+  </div>
+<script>
+"use strict";
+
+const get = (id) => document.getElementById(id);
+const buttons = (attr) => [...document.querySelectorAll(`button[data-${attr}]`)];
+const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+const rad = Math.PI / 180;
+const colors = { blue: "#38bdf8", warm: "#f59e0b", marker: "#22c55e", grid: "#475569", label: "#94a3b8" };
+
+function press(group, active) {
+  group.forEach((button) => button.setAttribute("aria-pressed", button === active));
+}
+
+let applied = false;
+function drawState() {
+  document.querySelector(".amplitude").classList.toggle("flipped", applied);
+  get("gate-tag").textContent = applied ? "施加 CZ 后" : "输入态";
+  get("gate-state").textContent = applied ? "(|00⟩ − |11⟩) / √2" : "(|00⟩ + |11⟩) / √2";
+  get("gate-summary").textContent = applied
+    ? "|11⟩ 的相对振幅翻转。回到计算基读出时，概率仍然各占一半。"
+    : "现在是准备好的叠加态。先记住两条分支各自的符号。";
+}
+get("apply-cz").addEventListener("click", () => { applied = !applied; drawState(); });
+get("reset-cz").addEventListener("click", () => { applied = false; drawState(); });
+
+function chart(canvas, options) {
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 3);
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const left = 36;
+  const right = width - 19;
+  const top = 17;
+  const bottom = height - 44;
+  const x = (value) => left + (right - left) * (value - options.min) / (options.max - options.min);
+  const y = (value) => bottom - (bottom - top) * value;
+
+  ctx.font = '12px "Microsoft YaHei", system-ui, sans-serif';
+  ctx.fillStyle = colors.label;
+  ctx.strokeStyle = colors.grid;
+  ctx.lineWidth = 1;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "right";
+  for (const tick of [0, 0.25, 0.5, 0.75, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(left, y(tick));
+    ctx.lineTo(right, y(tick));
+    ctx.stroke();
+    ctx.fillText(tick, left - 6, y(tick));
+  }
+  ctx.textAlign = "center";
+  for (const tick of options.ticks) {
+    ctx.beginPath();
+    ctx.moveTo(x(tick), top);
+    ctx.lineTo(x(tick), bottom);
+    ctx.stroke();
+    ctx.fillText(tick, x(tick), bottom + 14);
+  }
+  ctx.fillText(options.label, (left + right) / 2, height - 10);
+
+  for (const curve of options.curves) {
+    ctx.beginPath();
+    ctx.strokeStyle = curve.color;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash(curve.dash || []);
+    for (let point = 0; point <= 240; point++) {
+      const input = options.min + (options.max - options.min) * point / 240;
+      const plotX = x(input);
+      const plotY = y(curve.fn(input));
+      if (point === 0) ctx.moveTo(plotX, plotY);
+      else ctx.lineTo(plotX, plotY);
+    }
+    ctx.stroke();
+  }
+
+  const cursor = x(options.cursor);
+  ctx.beginPath();
+  ctx.strokeStyle = colors.marker;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([3, 4]);
+  ctx.moveTo(cursor, top - 4);
+  ctx.lineTo(cursor, bottom + 4);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  for (const curve of options.curves) {
+    ctx.beginPath();
+    ctx.fillStyle = curve.color;
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.arc(cursor, y(curve.fn(options.cursor)), 5.5, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+// U(t) for the square-pulse Hamiltonian [[0, g], [g, delta]], with t in ns.
+function evolved(time, couplingMHz, detuningMHz) {
+  const g = 2 * Math.PI * couplingMHz / 1000;
+  const halfDelta = Math.PI * detuningMHz / 1000;
+  const omega = Math.hypot(g, halfDelta);
+  const angle = omega * time;
+  const sin = Math.sin(angle);
+  const p02 = clamp(((g / omega) * sin) ** 2, 0, 1);
+  const p11 = 1 - p02;
+  const phase = (Math.atan2(halfDelta / omega * sin, Math.cos(angle)) - halfDelta * time) / rad;
+  return { p11, p02, phase: ((phase + 180) % 360 + 360) % 360 - 180 };
+}
+
+let animation;
+function drawSwap(playbackTime) {
+  const coupling = get("coupling").valueAsNumber;
+  const detuning = get("detuning").valueAsNumber;
+  const duration = get("duration").valueAsNumber;
+  const time = playbackTime ?? duration;
+  const state = evolved(time, coupling, detuning);
+  get("coupling-v").textContent = `${coupling.toFixed(1)} MHz`;
+  get("detuning-v").textContent = `${detuning} MHz`;
+  get("duration-v").textContent = `${duration} ns`;
+  get("p11-label").textContent = playbackTime === undefined ? "终点 P11" : `${time.toFixed(1)} ns · P11`;
+  get("p02-label").textContent = playbackTime === undefined ? "终点 P02" : `${time.toFixed(1)} ns · P02`;
+  get("p11").textContent = `${(100 * state.p11).toFixed(1)}%`;
+  get("p02").textContent = `${(100 * state.p02).toFixed(1)}%`;
+  const degree = Math.round(state.phase);
+  get("endphase").textContent = state.p11 < 0.1 ? "幅度太小" : Math.abs(degree) === 180 ? "180°" : `${degree}°`;
+  chart(get("swap-plot"), {
+    min: 0, max: 80, ticks: [0, 20, 40, 60, 80], label: "演化时间 (ns)", cursor: time,
+    curves: [
+      { color: colors.blue, fn: (t) => evolved(t, coupling, detuning).p11 },
+      { color: colors.warm, dash: [6, 4], fn: (t) => evolved(t, coupling, detuning).p02 },
+    ],
+  });
+}
+
+function stopSwap() {
+  cancelAnimationFrame(animation);
+  animation = undefined;
+  get("play-swap").textContent = "播放演化";
+  drawSwap();
+}
+
+const swapPresets = buttons("swap");
+const presetValues = { ideal: [12.5, 0, 40], half: [12.5, 0, 20], off: [12.5, 15, 40] };
+swapPresets.forEach((button) => button.addEventListener("click", () => {
+  const [coupling, detuning, duration] = presetValues[button.dataset.swap];
+  get("coupling").value = coupling;
+  get("detuning").value = detuning;
+  get("duration").value = duration;
+  press(swapPresets, button);
+  stopSwap();
+}));
+for (const id of ["coupling", "detuning", "duration"]) {
+  get(id).addEventListener("input", () => { press(swapPresets, null); stopSwap(); });
+}
+press(swapPresets, swapPresets[0]);
+get("play-swap").addEventListener("click", () => {
+  if (animation !== undefined) {
+    stopSwap();
+    return;
+  }
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    drawSwap();
+    return;
+  }
+  const duration = get("duration").valueAsNumber;
+  const start = performance.now();
+  get("play-swap").textContent = "跳到终点";
+  const frame = (now) => {
+    const fraction = Math.max(0, (now - start) / 2100);
+    if (fraction >= 1) {
+      stopSwap();
+    } else {
+      drawSwap(duration * fraction);
+      animation = requestAnimationFrame(frame);
+    }
+  };
+  animation = requestAnimationFrame(frame);
+});
+
+function drawFrequency() {
+  const f = get("freq-slider").valueAsNumber;
+  const high = f + 0.186;
+  get("freq-v").textContent = `${f.toFixed(3)} GHz`;
+  get("high-freq").textContent = high.toFixed(3);
+  get("freq-marker").style.left = `${clamp(100 * (high - 4.770) / 0.070, 0, 100)}%`;
+  if (high < 4.800 - 1e-8) {
+    get("freq-note").textContent = "初估落在本次 T1 扫频范围外。这个点的 T1 需要补测。";
+  } else if ([4.813, 4.824].some((dip) => Math.abs(dip - high) < 0.0031)) {
+    get("freq-note").textContent = "初估靠近一处已测损耗谷。用实测门内 Z 换算的频率再核对。";
+  } else {
+    get("freq-note").textContent = "初估落在 T1 已扫区间。看邻域是否有损耗，再用 XEB 对照。";
+  }
+}
+const freqPresets = buttons("freq");
+freqPresets.forEach((button) => button.addEventListener("click", () => {
+  get("freq-slider").value = button.dataset.freq;
+  press(freqPresets, button);
+  drawFrequency();
+}));
+get("freq-slider").addEventListener("input", () => { press(freqPresets, null); drawFrequency(); });
+press(freqPresets, freqPresets[1]);
+drawFrequency();
+
+let echoDepth = 1;
+function drawEcho() {
+  const phase = get("phase-slider").valueAsNumber;
+  const probability = (delta) => (1 + Math.cos(echoDepth * delta * rad)) / 2;
+  get("phase-v").textContent = `${phase > 0 ? "+" : ""}${phase}°`;
+  get("echo-actual").textContent = `${(180 + phase) % 360}°`;
+  get("echo-depth-count").textContent = `${echoDepth} 组，共调用 ${2 * echoDepth} 发 CZ`;
+  get("echo-p").textContent = probability(phase).toFixed(3);
+  get("echo-d").textContent = `${echoDepth * phase}°`;
+  chart(get("echo-plot"), {
+    min: -180, max: 180, ticks: [-180, -90, 0, 90, 180], label: "单次 CZ 相位偏差 δ (°)", cursor: phase,
+    curves: [{ color: colors.blue, fn: probability }],
+  });
+}
+const echoChoices = buttons("echo");
+echoChoices.forEach((button) => button.addEventListener("click", () => {
+  echoDepth = Number(button.dataset.echo);
+  press(echoChoices, button);
+  drawEcho();
+}));
+get("phase-slider").addEventListener("input", drawEcho);
+
+const echoSteps = [
+  {
+    a: "＋|00⟩", b: "＋|01⟩", change: "prep",
+    title: "只给比特 A 打准备半脉冲",
+    detail: "从 00 开始，比特 B 保持 0，比特 A 形成 0 与 1 的叠加。两条分支都落在这两颗比特上。",
+  },
+  {
+    a: "＋|00⟩", b: "＋|01⟩", change: "gate",
+    title: "第一发 CZ，两项保持原样",
+    detail: "理想 CZ 只给 11 那项加负号。这时两项分别是 00 和 01。",
+  },
+  {
+    a: "＋|11⟩", b: "＋|10⟩", change: "flip",
+    title: "程序给两颗比特各打一发 X",
+    detail: "每颗比特独立地做 0 ↔ 1，于是 00 变成 11、01 变成 10。同样的脉冲同时作用在叠加态的两条分支上。",
+  },
+  {
+    a: "−|11⟩", b: "＋|10⟩", change: "sign",
+    title: "第二发 CZ，只有 11 拿到负号",
+    detail: "第一项刚好是 11。它在一发门内完成一次交换来回，结束时带上 π 相位。",
+  },
+  {
+    a: "−|00⟩", b: "＋|01⟩", change: "sign",
+    title: "两颗再各打 X，把数字翻回来",
+    detail: "11 回到 00，10 回到 01。第一项带来的负号保留下来，两条分支之间相差 π。",
+  },
+  {
+    a: "−|00⟩", b: "＋|01⟩", change: "read",
+    title: "最后一发半脉冲，让比特 A 理想地读到 0",
+    detail: "左边是打分析半脉冲之前的两条分支。最后的半脉冲让它们干涉，把相对负号变成 0 与 1 的概率差，只在这一步末尾读出。",
+  },
+];
+const echoStepButtons = buttons("echo-step");
+let echoStep = 0;
+function showEchoStep(index) {
+  echoStep = index;
+  const step = echoSteps[index];
+  press(echoStepButtons, echoStepButtons[index]);
+  get("echo-path-a").textContent = step.a;
+  get("echo-path-b").textContent = step.b;
+  get("echo-state-pair").dataset.change = step.change;
+  get("echo-step-title").textContent = step.title;
+  get("echo-step-detail").textContent = step.detail;
+  get("echo-advance").textContent = index === echoSteps.length - 1 ? "从头再走" : "下一步";
+}
+echoStepButtons.forEach((button) => button.addEventListener("click", () => showEchoStep(Number(button.dataset.echoStep))));
+get("echo-advance").addEventListener("click", () => showEchoStep((echoStep + 1) % echoSteps.length));
+
+const labs = [
+  {
+    title: "准备读出与频率，建立试调门",
+    purpose: "先把两颗比特的读出与静置频率准备好，再设定这一轮 CZ 的门内频点和门长。",
+    look: "IQ 图上看两团是否分得开；用 set_f10 校准静置跃迁频率。set_freq 设置的才是门期间的频点。",
+    next: "确认门名、试调目录、频点与门长。比较频点时固定门长，比较门长时固定频点。",
+    prereq: "测量会话已经加载好会话对象与芯片信息。padding、ripples 取自本芯片的脉冲模板。iqraw 与 set_f10 会更新芯片共享的读出和静置频率参数，演示前先确认测量会话。",
+    code: `from measurement import build_qubits
+from measurement.single_qubit import single_qubit_nodes as sq
+from measurement.two_qubit import cz_nodes as czn
+
+qubit_names = ["qubit_a", "qubit_b"]
+coupler_name = "coupler_c"
+qubit_objects = build_qubits(qubit_names + [coupler_name], chip_info)
+sq.iqraw(session, qubit_objects[:2])
+sq.set_f10(session, qubit_objects[:2], stats=1000)
+
+trial_path = ["cz_trial", "run_01"]
+freq, length = 4.605, 40.0
+acz = czn.AutoCZ(session, qubit_objects, path_prefix=trial_path)
+acz.set_freq(freq, gate_name=f"DCZ_{freq:.3f}_L{length:g}",
+             length=length, padding=padding, ripples_c=ripples)
+print(acz.gate_name)`,
+  },
+  {
+    title: "找交换谷、共振点和回归峰",
+    purpose: "用耦合器脉冲打开交换通道：先把布居送出去，在门内共振附近找到工作点，再把布居换回来。",
+    look: "半周期扫描看 P11 的谷，find_zpa_q 扫 qubit Z，find_zpa_c 看 P11 的峰。拟合之前先看原始点和扫窗范围。",
+    next: "确认峰与谷都落在有效扫窗内，再用 echo 确认条件相位。已经有工作点时可以直接进入下一步。",
+    prereq: "这些命令会就地标定当前指向的门。若要继续调一条已经验收过的门，先复制副本并核对门名。",
+    code: `print(acz.gate_name)
+acz.initial_zpa_c()
+acz.find_zpa_c_half_cycle(stats=1000)
+acz.find_zpa_q(stats=1000)
+acz.find_zpa_c(stats=1000)`,
+  },
+  {
+    title: "用 m=1 定分支，再扫 coupler 幅度",
+    purpose: "先用 echo 定位相位峰附近，再切到三态读出，用随机序列结束时高频比特的 P2 筛选幅度。",
+    look: "看 m=1 的目标峰，以及 P2 随耦合器幅度的走势。最低点贴着扫描边界时，把这个幅度记作候选，再用独立的 XEB 确认。",
+    next: "恢复两颗比特的读出中心，记下幅度候选，继续细调条件相位。",
+    prereq: "下面按本次的扫宽设置演示。dzpa_c 是半宽，取值要看手头的门和有效扫窗。zpa_c_xeb 加上 update=False 可以只测图，适合先看候选幅度。",
+    code: `from copy import deepcopy
+
+acz.zpa_q_cz_echo(m=1, stats=600)
+gate = get_gate_record(coupler_name, trial_path, acz.gate_name)
+dzpa_c = 0.05 * abs(float(gate["zpa"]))
+centers = {q: {k: deepcopy(session[q]["discriminator"][k])
+               for k in ("center0", "center1", "center2")} for q in qubit_names}
+try:
+    sq.iqraw_012(session, qubit_objects[:2], do_plot=False)
+    acz.zpa_c_xeb(dzpa_c=dzpa_c, k=5, m=100, update=False)
+finally:
+    for q in qubit_names:
+        for k, value in centers[q].items():
+            session[q]["discriminator"][k] = value`,
+  },
+  {
+    title: "精调条件相位，再补两个局部相位",
+    purpose: "沿着 m=1 定位到的分支做 m=3、5 的 echo，提高对小偏差的分辨能力；局部相位随后分别校准。",
+    look: "高 m 曲线的目标峰应当与前一步的分支一致；再分别看两颗比特的局部相位标定结果。",
+    next: "条件相位与局部相位标定完成后，记录当前门参数，另外采一轮 XEB 做验收。",
+    prereq: "在当前试调门的幅度下运行。若要比较完整标定后的另一个幅度，用那一幅度的副本重新校相位即可。",
+    code: `acz.zpa_q_cz_echo(m=3, stats=600)
+acz.zpa_q_cz_echo(m=5, stats=600)
+acz.sweep_sq_phase(stats=1000)
+acz.sq_phase_xeb(stats=600)`,
+  },
+  {
+    title: "独立采集 CZ XEB 和联合 reference",
+    purpose: "先在当前幅度下测一组，再用临时覆盖幅度做 A/B 对照。两组使用同样的深度设置，各自配各自的 reference。",
+    look: "曲线横轴 m 是深度，最左边一点已经包含多轮门操作。关注整条衰减曲线的拟合误差与 reference。",
+    next: "到下一节把两个拟合误差代入。对最好的幅度再重复一轮，并记录门名、幅度与两个采集编号。",
+    prereq: "1.209 是这块芯片实测得到的候选幅度；换到别的芯片上要用自己的扫描候选值。",
+    code: `acz.run_XEB(reference=True, stats=300,
+            des=f" [{acz.gate_name} current]")
+
+acz.run_XEB(zpa_c=1.209, reference=True, stats=300,
+            des=f" [{acz.gate_name} candidate zpa=1.209]")`,
+  },
+];
+const labSteps = buttons("step");
+function chooseLab(index) {
+  const lab = labs[index];
+  press(labSteps, labSteps[index]);
+  for (const field of ["title", "purpose", "look", "next", "prereq", "code"]) {
+    get(`lab-${field}`).textContent = lab[field];
+  }
+  get("lab-code").scrollTop = 0;
+  get("copy-lab").textContent = "复制命令";
+}
+labSteps.forEach((button) => button.addEventListener("click", () => chooseLab(Number(button.dataset.step))));
+chooseLab(0);
+let copyTimer;
+get("copy-lab").addEventListener("click", async () => {
+  const button = get("copy-lab");
+  const code = get("lab-code");
+  clearTimeout(copyTimer);
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    button.textContent = "已复制";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    code.focus();
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    button.textContent = "已选中，按 Ctrl+C";
+  }
+  copyTimer = setTimeout(() => { button.textContent = "复制命令"; }, 2500);
+});
+
+const trials = {
+  before: { cycle: "3.566", ref: "0.350", note: "原幅度那一轮的同轮数据，把它当作 A 组。" },
+  candidate: { cycle: "2.414", ref: "0.375", note: "把耦合器幅度临时覆盖为 1.209。两组用同一条门、相同的 XEB 深度设置。" },
+  repeat: { cycle: "2.400", ref: "0.318", note: "同一候选幅度的独立复测，两次各用各的 reference。" },
+};
+
+function drawBenchmark(note) {
+  const cycle = get("cycle-input").valueAsNumber;
+  const ref = get("ref-input").valueAsNumber;
+  const marker = get("fidelity-marker");
+  const verdict = get("verdict");
+  verdict.classList.remove("pass");
+  if (!(cycle >= 0 && cycle < 100 && ref >= 0 && ref < 100) || ref > cycle) {
+    get("fidelity").textContent = "—";
+    get("pauli-error").textContent = "—";
+    verdict.textContent = "核对输入";
+    marker.hidden = true;
+    get("bench-help").textContent = ref > cycle
+      ? "reference 误差大于含 CZ 的误差。请核对是否配对，或复测检查拟合波动。"
+      : "请填入 0 到 100 之间的百分数，100 除外。";
+    return;
+  }
+  const pauliError = 100 * (cycle - ref) / (100 - ref);
+  const fidelity = 100 - 0.8 * pauliError;
+  const pass = fidelity >= 98;
+  get("fidelity").textContent = `${fidelity.toFixed(2)}%`;
+  get("pauli-error").textContent = `${pauliError.toFixed(3)}%`;
+  verdict.textContent = pass ? "达到 98%" : "低于 98%";
+  verdict.classList.toggle("pass", pass);
+  marker.hidden = false;
+  marker.style.left = `${clamp((fidelity - 96) * 25, 0, 99)}%`;
+  get("bench-help").textContent = note;
+}
+
+const benchChoices = buttons("bench");
+benchChoices.forEach((button) => button.addEventListener("click", () => {
+  const trial = trials[button.dataset.bench];
+  press(benchChoices, button);
+  get("cycle-input").value = trial.cycle;
+  get("ref-input").value = trial.ref;
+  drawBenchmark(trial.note);
+}));
+for (const id of ["cycle-input", "ref-input"]) {
+  get(id).addEventListener("input", () => {
+    press(benchChoices, null);
+    drawBenchmark("手动输入。每一对数字都应该来自同一轮的 CZ 与 reference。");
+  });
+}
+drawBenchmark(trials.before.note);
+
+const exerciseOptions = buttons("exercise");
+const exerciseFeedback = {
+  write: "P2 只是筛选指标。先确认候选能否降低校正后的 CZ 误差，再用复测决定要不要保存。",
+  compare: "先临时覆盖候选幅度。在同一测量设置下，分别测原幅度与候选各自的 XEB 与 reference。",
+  frequency: "这一轮请保持频率不变。幅度和频点一起改，就说不清是哪一个改动带来的差异。",
+};
+exerciseOptions.forEach((button) => button.addEventListener("click", () => {
+  press(exerciseOptions, button);
+  get("exercise-feedback").textContent = exerciseFeedback[button.dataset.exercise];
+}));
+
+function drawXyCompensation() {
+  const ratio = get("xy-amp").valueAsNumber / 100;
+  const phase = get("xy-phase").valueAsNumber;
+  const x = 1 + ratio * Math.cos(phase * rad);
+  const y = ratio * Math.sin(phase * rad);
+  get("xy-amp-v").textContent = `${Math.round(ratio * 100)}%`;
+  get("xy-phase-v").textContent = `${phase}°`;
+  get("xy-residual").textContent = `${(100 * Math.hypot(x, y)).toFixed(1)}%`;
+
+  const canvas = get("xy-vector");
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const scale = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  const origin = { x: width * 0.28, y: height * 0.5 };
+  const unit = Math.min((width - origin.x - 16) / 2.5, (height - 30) / 3);
+  const leak = { x: origin.x + unit, y: origin.y };
+  const end = { x: origin.x + unit * x, y: origin.y - unit * y };
+
+  ctx.strokeStyle = colors.grid;
+  ctx.beginPath();
+  ctx.moveTo(12, origin.y);
+  ctx.lineTo(width - 12, origin.y);
+  ctx.moveTo(origin.x, 10);
+  ctx.lineTo(origin.x, height - 10);
+  ctx.stroke();
+
+  function arrow(start, stop, color, dash = []) {
+    if (Math.hypot(stop.x - start.x, stop.y - start.y) < 0.5) return;
+    const direction = Math.atan2(stop.y - start.y, stop.x - start.x);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(stop.x, stop.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(stop.x - 8 * Math.cos(direction - 0.5), stop.y - 8 * Math.sin(direction - 0.5));
+    ctx.lineTo(stop.x, stop.y);
+    ctx.lineTo(stop.x - 8 * Math.cos(direction + 0.5), stop.y - 8 * Math.sin(direction + 0.5));
+    ctx.stroke();
+  }
+
+  arrow(origin, leak, colors.blue);
+  arrow(leak, end, colors.warm, [5, 4]);
+  arrow(origin, end, colors.marker, [2, 3]);
+  ctx.fillStyle = colors.marker;
+  ctx.beginPath();
+  ctx.arc(end.x, end.y, 4, 0, 2 * Math.PI);
+  ctx.fill();
+}
+
+function drawDelay() {
+  const ns = get("sync-delay").valueAsNumber;
+  const pulseLength = 40;
+  const totalTime = 88;
+  const start = 24;
+  const overlap = pulseLength - Math.abs(ns);
+  get("sync-delay-v").textContent = `${ns > 0 ? "+" : ""}${ns} ns`;
+  get("sync-overlap").textContent = `${overlap} / ${pulseLength} ns（${(100 * overlap / pulseLength).toFixed(0)}%）`;
+  get("coupler-pulse").style.left = `${100 * (start + ns) / totalTime}%`;
+  get("shared-pulse").style.left = `${100 * (start + Math.max(0, ns)) / totalTime}%`;
+  get("shared-pulse").style.width = `${100 * overlap / totalTime}%`;
+}
+
+for (const id of ["xy-amp", "xy-phase"]) get(id).addEventListener("input", drawXyCompensation);
+get("xy-null").addEventListener("click", () => {
+  get("xy-amp").value = 100;
+  get("xy-phase").value = 180;
+  drawXyCompensation();
+});
+get("sync-delay").addEventListener("input", drawDelay);
+get("delay-align").addEventListener("click", () => {
+  get("sync-delay").value = 0;
+  drawDelay();
+});
+drawDelay();
+
+const groupButtons = buttons("coupler");
+const selectedCouplers = new Set();
+const groupHint = "链图用于演示共享比特检查。真机上的扫频批次由芯片拓扑生成。";
+function refreshGrouping(message) {
+  groupButtons.forEach((button) => button.setAttribute("aria-pressed", selectedCouplers.has(button.dataset.coupler)));
+  get("group-selected").textContent = [...selectedCouplers].sort().join("、") || "还没选门";
+  get("group-feedback").textContent = message;
+}
+groupButtons.forEach((button) => button.addEventListener("click", () => {
+  const name = button.dataset.coupler;
+  if (selectedCouplers.delete(name)) {
+    refreshGrouping(`${name} 已从这一层移除。`);
+    return;
+  }
+  const endpoints = name.slice(1).split("");
+  for (const selected of selectedCouplers) {
+    const shared = endpoints.find((qubit) => selected.slice(1).includes(qubit));
+    if (shared) {
+      refreshGrouping(`${name} 和 ${selected} 都用 q${shared}。请把它们分到不同层。`);
+      return;
+    }
+  }
+  selectedCouplers.add(name);
+  refreshGrouping(`${name} 已加入，当前层没有共享比特。`);
+}));
+get("group-clear").addEventListener("click", () => {
+  selectedCouplers.clear();
+  refreshGrouping(groupHint);
+});
+
+function drawLayerFrequency() {
+  const mhz = get("layer-frequency").valueAsNumber;
+  const gap = Math.abs(mhz - 4623);
+  get("layer-frequency-v").textContent = `${(mhz / 1000).toFixed(3)} GHz`;
+  get("layer-gap").textContent = `${gap} MHz`;
+  get("layer-marker").style.left = `${100 * (mhz - 4600) / 40}%`;
+  get("layer-frequency-feedback").textContent = gap <= 5 ? "两条跃迁在示例里靠得很近" : "间隔变大了，实际表现仍要一起测才知道";
+}
+get("layer-frequency").addEventListener("input", drawLayerFrequency);
+drawLayerFrequency();
+
+const layerPairs = ["cAB", "cCD", "cEF"];
+const layerFidelity = { isolated: [98.9, 98.8, 98.9], parallel: [98.7, 97.4, 98.6] };
+const layerModeButtons = buttons("layer-mode");
+function showLayerMode(button) {
+  const mode = button.dataset.layerMode;
+  press(layerModeButtons, button);
+  const bars = layerPairs.map((coupler, i) => {
+    const fidelity = layerFidelity[mode][i];
+    const row = document.createElement("div");
+    row.className = "layer-bar";
+    row.setAttribute("role", "listitem");
+    const label = document.createElement("span");
+    label.textContent = coupler;
+    const track = document.createElement("div");
+    track.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("i");
+    fill.style.width = `${100 * (fidelity - 96) / 4}%`;
+    if (fidelity < 98) fill.className = "below-target";
+    const result = document.createElement("strong");
+    result.textContent = `${fidelity.toFixed(1)}%`;
+    track.append(fill);
+    row.append(label, track, result);
+    return row;
+  });
+  get("layer-bars").replaceChildren(...bars);
+  get("layer-mode-feedback").textContent = mode === "isolated"
+    ? "三条门逐条测都超过 98%。横条从 96% 画到 100%，中线是 98% 的位置。"
+    : "cCD 从 98.8% 掉到 97.4%。退化集中在这条门上，成因要另做对照才能判断。";
+}
+layerModeButtons.forEach((button) => button.addEventListener("click", () => showLayerMode(button)));
+showLayerMode(layerModeButtons[0]);
+
+const nav = buttons("page");
+const chapters = nav.map((button) => get(button.dataset.page));
+const nextLabels = ["进入交换演示", "进入选频点", "进入 Echo 演示", "进入实验流程", "进入 XEB 验收", "进入实操与答疑", "进入同步 CZ", "进入分组与选频", "进入按层标定", "进入同步 XEB", "回到开场"];
+let active = 0;
+function showChapter(index, writeHash = true) {
+  active = index;
+  chapters.forEach((chapter, i) => { chapter.hidden = i !== active; });
+  nav.forEach((button, i) => {
+    if (i === active) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  });
+  get("previous").disabled = active === 0;
+  get("next").textContent = nextLabels[active];
+  get("page-count").textContent = `${active + 1} / ${chapters.length}`;
+  if (writeHash && location.hash !== `#${chapters[active].id}`) {
+    history.pushState(null, "", `#${chapters[active].id}`);
+  }
+  stopSwap();
+  drawEcho();
+  if (chapters[active].id === "sync-prep") drawXyCompensation();
+  window.scrollTo(0, 0);
+  if (nav[active].parentElement.scrollWidth > nav[active].parentElement.clientWidth) {
+    nav[active].scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+function followHash() {
+  const index = chapters.findIndex((chapter) => `#${chapter.id}` === location.hash);
+  showChapter(Math.max(0, index), false);
+}
+nav.forEach((button, index) => button.addEventListener("click", () => showChapter(index)));
+get("previous").addEventListener("click", () => showChapter(Math.max(0, active - 1)));
+get("next").addEventListener("click", () => showChapter((active + 1) % chapters.length));
+window.addEventListener("hashchange", followHash);
+window.addEventListener("resize", () => {
+  if (animation === undefined) drawSwap();
+  drawEcho();
+  if (chapters[active].id === "sync-prep") drawXyCompensation();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.target.closest("input, button, summary, a, pre, [contenteditable]")) return;
+  if (event.key === "ArrowRight" && active < chapters.length - 1) showChapter(active + 1);
+  if (event.key === "ArrowLeft" && active > 0) showChapter(active - 1);
+});
+
+get("speaker").addEventListener("click", () => {
+  const visible = document.body.classList.toggle("speaker-mode");
+  get("speaker").setAttribute("aria-pressed", visible);
+  get("speaker").textContent = visible ? "收起讲师提示" : "讲师提示";
+});
+get("present").addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    get("present").textContent = "按 F11 全屏";
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  get("present").textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+});
+followHash();
+</script>
+</body>
+</html>

@@ -44,6 +44,32 @@ SUCCESS_STATUSES = ("success", "completed", "qiskit_completed", "ok", "passed", 
 FAILURE_STATUSES = ("failed", "failure", "error", "timeout", "aborted", "cancelled", "stuck")
 # 每条模板最多留多少条近期结果（审计用，别把文件撑爆）
 HISTORY_LIMIT = 20
+# 模板 schema 版本：v1 = 老结构（id/edge/action/scope/observed/...）；
+# v2 = 追加「适用范围 / 前置条件 / 参数默认值 / 参数区间 / 效果统计」五组字段。
+# 归一化永远补齐到最新版，老模板（v1）可读且语义不变（缺的字段给默认值）。
+SCHEMA_VERSION = 2
+# 适用范围里表示「不限」的取值
+ANY_VALUES = (None, "", "any", "*")
+# 模板默认作用域（与老字段 template["scope"] 对齐）
+DEFAULT_SCOPE_TYPE = "qubit"
+
+# 模板 canonical 字段（迁移报告 / 前端表单按这个清单展示完整度）
+SCHEMA_FIELDS = (
+    "id",
+    "edge",
+    "action",
+    "scope",
+    "applicability",
+    "preconditions",
+    "param_defaults",
+    "param_ranges",
+    "prior_success_rate",
+    "observed",
+    "effect_stats",
+    "success_rate",
+    "status",
+    "source",
+)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -64,6 +90,144 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _norm_str_list(value: Any) -> List[str]:
+    """把 ``str | list`` 归一成去重保序的字符串列表（空串 / ``any`` 丢掉）。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    out: List[str] = []
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            text = str(item or "").strip()
+            if text and text not in out and text not in ("any", "*"):
+                out.append(text)
+    return out
+
+
+def _norm_optional_text(value: Any) -> Optional[str]:
+    text = str(value).strip() if value is not None else ""
+    if not text or text in ("any", "*"):
+        return None
+    return text
+
+
+def normalize_applicability(template: Any) -> Dict[str, Any]:
+    """适用范围：``{"chip": str|None, "qubits": [str], "scope": str|None}``。
+
+    * ``chip=None`` / ``qubits=[]`` / ``scope=None`` 都表示「不限」；
+    * 兼容老字段：``template["chip"]`` / ``template["qubit"]``；``scope`` 取顶层
+      ``template["scope"]``（老模板默认 ``qubit``）。
+    """
+    template = _as_dict(template)
+    raw = _as_dict(template.get("applicability"))
+    chip = raw.get("chip")
+    if chip in ANY_VALUES:
+        chip = template.get("chip")
+    qubits_raw = raw.get("qubits")
+    if qubits_raw is None:
+        single = template.get("qubit")
+        qubits_raw = [single] if isinstance(single, str) and single.strip() else []
+    scope = raw.get("scope")
+    if scope in ANY_VALUES:
+        scope = template.get("scope") or DEFAULT_SCOPE_TYPE
+    return {
+        "chip": _norm_optional_text(chip),
+        "qubits": _norm_str_list(qubits_raw),
+        "scope": _norm_optional_text(scope),
+    }
+
+
+def normalize_preconditions(template: Any) -> Dict[str, Any]:
+    """前置条件：``{"states": [...], "evidence": [...], "min_samples": int}``。
+
+    接受三种输入：老式字符串 / 字符串列表（当作 states）/ 完整 dict。
+    """
+    template = _as_dict(template)
+    raw: Any = template.get("preconditions")
+    if raw is None:
+        # 老模板的单数字段：precondition / required_state（字符串或列表）
+        raw = template.get("precondition")
+        if raw is None:
+            raw = template.get("required_state")
+    if isinstance(raw, str):
+        raw = {"states": [raw]}
+    elif isinstance(raw, (list, tuple)):
+        raw = {"states": list(raw)}
+    raw = _as_dict(raw)
+    return {
+        "states": _norm_str_list(raw.get("states")),
+        "evidence": _norm_str_list(raw.get("evidence")),
+        "min_samples": max(0, _to_int(raw.get("min_samples"), 0)),
+    }
+
+
+def normalize_param_defaults(template: Any) -> Dict[str, Any]:
+    """参数默认值 = ``action.params`` 打底，``param_defaults`` 覆盖。
+
+    ``$qubit`` 这类占位符原样保留（运行期由 Router 换成本轮比特）。
+    """
+    template = _as_dict(template)
+    base = dict(_as_dict(_as_dict(template.get("action")).get("params")))
+    base.update(_as_dict(template.get("param_defaults")))
+    return base
+
+
+def normalize_param_ranges(template: Any) -> Dict[str, Dict[str, Optional[float]]]:
+    """参数可接受区间：``{key: {"min": num|None, "max": num|None}}``。
+
+    兼容 ``[min, max]`` 写法；min > max 时交换；两端都没有的条目直接丢弃。
+    """
+    template = _as_dict(template)
+    raw = _as_dict(template.get("param_ranges"))
+    out: Dict[str, Dict[str, Optional[float]]] = {}
+    for key, spec in raw.items():
+        if isinstance(spec, (list, tuple)) and len(spec) == 2:
+            spec = {"min": spec[0], "max": spec[1]}
+        if not isinstance(spec, dict):
+            continue
+        low = _to_float(spec.get("min"))
+        high = _to_float(spec.get("max"))
+        if low is None and high is None:
+            continue
+        if low is not None and high is not None and low > high:
+            low, high = high, low
+        out[str(key)] = {"min": low, "max": high}
+    return out
+
+
+def normalize_effect_stats(template: Any) -> Dict[str, Any]:
+    """效果统计：``{success_count, failure_count, last_success_at, last_failure_at}``。
+
+    计数以 ``observed`` 为准（老字段是唯一真源）；最近成功/失败时间缺省时
+    从 ``history`` 里回填（history 有条数上限，更早的记录无法恢复）。
+    """
+    template = _as_dict(template)
+    observed = _as_dict(template.get("observed"))
+    raw = _as_dict(template.get("effect_stats"))
+    success = max(0, _to_int(observed.get("success"), 0))
+    failure = max(0, _to_int(observed.get("failure"), 0))
+    last_success = _to_float(raw.get("last_success_at"))
+    last_failure = _to_float(raw.get("last_failure_at"))
+    if last_success is None or last_failure is None:
+        for entry in template.get("history") or []:
+            if not isinstance(entry, dict):
+                continue
+            at = _to_float(entry.get("at"))
+            if at is None:
+                continue
+            if entry.get("success") is True and (last_success is None or at > last_success):
+                last_success = at
+            if entry.get("success") is False and (last_failure is None or at > last_failure):
+                last_failure = at
+    return {
+        "success_count": success,
+        "failure_count": failure,
+        "last_success_at": last_success,
+        "last_failure_at": last_failure,
+    }
 
 
 def normalize_fn(value: Any) -> str:
@@ -122,6 +286,15 @@ def normalize_template(raw: Any) -> Dict[str, Any]:
         template[key] = max(0, _to_int(template.get(key), 0))
     if not isinstance(template.get("history"), list):
         template["history"] = []
+
+    # ---- schema v2：适用范围 / 前置条件 / 参数默认值 / 参数区间 / 效果统计 ----
+    # 老模板（无这些字段）在这里补齐默认值；已有值原样保留，语义不变。
+    template["schema_version"] = SCHEMA_VERSION
+    template["applicability"] = normalize_applicability(template)
+    template["preconditions"] = normalize_preconditions(template)
+    template["param_defaults"] = normalize_param_defaults(template)
+    template["param_ranges"] = normalize_param_ranges(template)
+    template["effect_stats"] = normalize_effect_stats(template)
 
     # success_rate 一律按当前 observed / prior 重算，不接受外部直接写死
     template["success_rate"] = success_rate(template)
@@ -232,6 +405,15 @@ def apply_outcome(
 
     stamp = float(now if now is not None else time.time())
     current["last_used_at"] = stamp
+    # effect_stats 与 observed 同步维护：计数直接镜像，最近时间只更新对应方向
+    effect = dict(current.get("effect_stats") or {})
+    effect["success_count"] = observed["success"]
+    effect["failure_count"] = observed["failure"]
+    if succeeded:
+        effect["last_success_at"] = stamp
+    else:
+        effect["last_failure_at"] = stamp
+    current["effect_stats"] = effect
     if run_id:
         current["last_run_id"] = str(run_id)
     history = list(current.get("history") or [])
@@ -299,6 +481,220 @@ def rank(templates: Iterable[Any], edge: Optional[str] = None) -> List[Dict[str,
     items = [t for t in items if t.get("status") != "retired"]
     items.sort(key=lambda t: (-float(t.get("success_rate") or 0.0), str(t.get("id") or "")))
     return items
+
+
+def template_fns(template: Any) -> List[str]:
+    """模板可用的动作名：``action.fn`` + ``action.alternatives``（已归一成 ``sq.xxx``）。"""
+    action = _as_dict(_as_dict(template).get("action"))
+    fns: List[str] = []
+    if action.get("fn"):
+        fns.append(normalize_fn(action["fn"]))
+    for alt in action.get("alternatives") or []:
+        name = normalize_fn(alt)
+        if name and name not in fns:
+            fns.append(name)
+    return fns
+
+
+def _declared_applicability(raw: Any) -> Dict[str, Any]:
+    """只保留模板**显式声明**的适用范围，用来做硬过滤。
+
+    老模板的顶层 ``scope`` 默认是 ``qubit``（几乎人人都有），如果直接拿它当硬
+    约束，pair / pulse 场景会被误杀；因此只有当模板在 ``applicability`` 里显式
+    写了 scope/chip/qubits 时才当作约束。顶层 ``chip`` / ``qubit`` 是老字段，
+    属于显式声明，照常生效。
+    """
+    raw = _as_dict(raw)
+    app = _as_dict(raw.get("applicability"))
+    chip = _norm_optional_text(app["chip"]) if "chip" in app else _norm_optional_text(raw.get("chip"))
+    qubits = _norm_str_list(app.get("qubits")) if "qubits" in app else _norm_str_list(raw.get("qubit"))
+    scope = _norm_optional_text(app.get("scope")) if "scope" in app else None
+    return {"chip": chip, "qubits": qubits, "scope": scope}
+
+
+def match_templates(
+    templates: Iterable[Any],
+    *,
+    edge: Optional[str] = None,
+    fn: Optional[str] = None,
+    chip: Optional[str] = None,
+    qubit: Optional[str] = None,
+    scope: Optional[str] = None,
+    params: Any = None,
+    edge_mode: str = "any",
+    include_retired: bool = False,
+) -> Dict[str, Any]:
+    """按「边 + 动作 + 芯片 + 比特 + 作用域 + 参数区间」检索模板并排序。
+
+    硬过滤（任一不满足即淘汰，不会被"强行匹配"）：
+
+    * ``edge`` 给了就必须完全相等；``edge_mode="none_only"`` 时（Router 没有合法边）
+      只接受 ``edge`` 为空的模板，``edge_mode="any"`` 时不做边约束；
+    * ``chip`` / ``qubit`` / ``scope`` 只在模板**显式声明**适用范围时校验
+      （未声明 = 通用模板，任何芯片/比特/作用域都可用）；
+    * ``param_ranges`` 里登记的键，查询参数是数值且落在区间外即淘汰；查询没带
+      该参数时不判（缺参数不当作不匹配）。
+
+    排序（与 Router 老口径兼容）：动作名命中优先 → 平滑成功率从高到低 →
+    最近成功时间从新到旧 → 适用范围越具体越靠前 → id 字典序。
+
+    返回::
+
+        {"hit": bool, "template": dict|None, "matches": [{"template", "score"}],
+         "reason": "matched"|"no_match"|"empty_library", "rejected": [...],
+         "query": {...}}
+
+    ``reason == "no_match"`` 就是明确的「未命中」——调用方据此走 G3，
+    **不要**退化成 peer / 第一条模板硬凑。
+    """
+    raw_items = [raw for raw in (templates or []) if isinstance(raw, dict)]
+    query_params = _as_dict(params)
+    fn_norm = normalize_fn(fn) if fn else None
+    query = {
+        "edge": str(edge) if edge else None,
+        "fn": fn_norm,
+        "chip": _norm_optional_text(chip),
+        "qubit": _norm_optional_text(qubit),
+        "scope": _norm_optional_text(scope),
+        "params": query_params,
+    }
+
+    matches: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, Any]] = []
+    for raw in raw_items:
+        template = normalize_template(raw)
+        if template["status"] == "retired" and not include_retired:
+            rejected.append({"id": template["id"], "reason": "retired"})
+            continue
+
+        reasons: List[str] = []
+        tpl_edge = str(template.get("edge") or "")
+        if edge:
+            if tpl_edge != str(edge):
+                reasons.append("edge_mismatch")
+        elif edge_mode == "none_only" and tpl_edge:
+            reasons.append("edge_not_applicable")
+
+        declared = _declared_applicability(raw)
+        if declared["chip"] and query["chip"] and declared["chip"] != query["chip"]:
+            reasons.append("chip_mismatch")
+        if declared["qubits"] and query["qubit"] and query["qubit"] not in declared["qubits"]:
+            reasons.append("qubit_mismatch")
+        if declared["scope"] and query["scope"] and declared["scope"] != query["scope"]:
+            reasons.append("scope_mismatch")
+
+        for key, bounds in (template.get("param_ranges") or {}).items():
+            if key not in query_params:
+                continue
+            value = _to_float(query_params.get(key))
+            if value is None:
+                continue
+            low, high = bounds.get("min"), bounds.get("max")
+            if (low is not None and value < low) or (high is not None and value > high):
+                reasons.append("param_out_of_range:%s" % key)
+                break
+
+        if reasons:
+            rejected.append({"id": template["id"], "reason": ",".join(reasons)})
+            continue
+
+        fns = template_fns(template)
+        fn_match = 1 if (fn_norm and fn_norm in fns) else 0
+        rate = float(template.get("success_rate") or 0.0)
+        last_success = _to_float((template.get("effect_stats") or {}).get("last_success_at"))
+        specificity = 0
+        if declared["chip"]:
+            specificity += 2
+        if declared["scope"]:
+            specificity += 2
+        if declared["qubits"]:
+            specificity += 1
+        matches.append(
+            {
+                "template": template,
+                # 原始 dict：Router / Store 用它保持既有运行期语义（未登记字段如
+                # params_evidence 原样可用），前端则读归一化后的 ``template``。
+                "raw": raw,
+                "score": {
+                    "fn_match": fn_match,
+                    "success_rate": rate,
+                    "last_success_at": last_success,
+                    "specificity": specificity,
+                    "status": template.get("status"),
+                },
+            }
+        )
+
+    matches.sort(
+        key=lambda item: (
+            -item["score"]["fn_match"],
+            -item["score"]["success_rate"],
+            -(item["score"]["last_success_at"] or 0.0),
+            -item["score"]["specificity"],
+            str(item["template"].get("id") or ""),
+        )
+    )
+
+    if not raw_items:
+        reason = "empty_library"
+    elif matches:
+        reason = "matched"
+    else:
+        reason = "no_match"
+    return {
+        "hit": bool(matches),
+        "template": matches[0]["template"] if matches else None,
+        "matches": matches,
+        "reason": reason,
+        "rejected": rejected[:20],
+        "query": query,
+    }
+
+
+def backfill_template(raw: Any) -> Dict[str, Any]:
+    """把一份（可能是 v1 的）模板补齐到当前 schema，并报告补了哪些字段。
+
+    纯函数、幂等：对补全后的模板再跑一次，``changed`` 为空。
+    """
+    before = copy.deepcopy(_as_dict(raw))
+    after = normalize_template(before)
+    changed: List[str] = []
+    for key in after:
+        if key not in before:
+            changed.append(key)
+        elif key != "success_rate" and after[key] != before[key]:
+            changed.append(key)
+    return {"template": after, "changed": sorted(changed)}
+
+
+def backfill_templates(templates: Iterable[Any]) -> Dict[str, Any]:
+    """批量补齐 schema（迁移脚本的纯函数内核），并给出字段完整度报告。"""
+    raw_items = [_as_dict(raw) for raw in (templates or [])]
+    field_presence: Dict[str, int] = {field: 0 for field in SCHEMA_FIELDS}
+    for raw in raw_items:
+        for field in SCHEMA_FIELDS:
+            if field in raw and raw.get(field) not in (None, "", [], {}):
+                field_presence[field] += 1
+
+    out: List[Dict[str, Any]] = []
+    changed_count = 0
+    changed_fields: Dict[str, int] = {}
+    for raw in raw_items:
+        result = backfill_template(raw)
+        out.append(result["template"])
+        if result["changed"]:
+            changed_count += 1
+            for key in result["changed"]:
+                changed_fields[key] = changed_fields.get(key, 0) + 1
+
+    return {
+        "templates": out,
+        "count": len(out),
+        "changed_count": changed_count,
+        "changed_fields": changed_fields,
+        "field_presence": field_presence,
+    }
+
 
 
 def templates_from_machine(machine: Any) -> List[Dict[str, Any]]:

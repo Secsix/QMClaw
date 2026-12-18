@@ -8,6 +8,7 @@ services/analysis_service/server.py - 数据分析服务
 - 实验代码执行（带 busy 锁，防止并发）
 """
 
+import ast
 import json
 import time
 import threading
@@ -16,6 +17,8 @@ import traceback
 import base64
 import os
 import re
+import subprocess
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -27,11 +30,43 @@ from ..common.offline_data_provider import OfflineDataProvider
 from ..common.offline_data_lab import OfflineDataLab, OfflineQubitUpdater
 from ..common.offline_variant_generator import VariantGenerator
 from ..common.plotting import serialized_plot
+from ..common.metric_convert import describe as describe_conversion, to_evidence
+from . import fitting
+
+
+def _lqcs_available() -> bool:
+    """厂商引擎是否可 import（不 import 就不报错，只回答有没有）。"""
+    try:
+        import lqms  # noqa: F401
+    except Exception:
+        return False
+    return True
 
 
 def _log(msg: str):
     """安全日志输出"""
     _safe_print(f"[analysis_service] {msg}")
+
+
+def _json_safe(obj: Any) -> Any:
+    """把 numpy 类型递归转成可 JSON 序列化的原生类型。
+
+    体检结果里混着 np.float64 / np.bool_，直接 json.dumps 会 500；
+    防御性地转一层，别让错误信息本身也变成错误。
+    """
+    try:
+        import numpy as _np
+    except ImportError:
+        return obj
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, _np.ndarray):
+        return obj.ravel().tolist()
+    if isinstance(obj, _np.generic):
+        return obj.item()
+    return obj
 
 
 # 图表保存目录 - web 在 server 同级目录下
@@ -122,6 +157,14 @@ class AnalysisService(BaseService):
         # 变体生成器
         self._variant_generator: Optional[VariantGenerator] = None
 
+        # 常驻 lqcs 绘图 worker（消除每次 /plot/vendor/fitdata 冷启动 import lqms/torch 的 4.8s）
+        self._plot_worker: Optional[subprocess.Popen] = None
+        self._plot_worker_lock = threading.RLock()
+        self._plot_worker_ready = threading.Event()
+        self._plot_worker_pending: Dict[str, Dict[str, Any]] = {}
+        self._plot_worker_reader: Optional[threading.Thread] = None
+        self._plot_worker_gen = 0  # worker 代际；超时重启后旧响应一律丢弃
+
     def _is_busy(self) -> bool:
         """检查是否正在执行任务"""
         return self._busy.is_set()
@@ -142,11 +185,23 @@ class AnalysisService(BaseService):
             self._current_task_id = None
 
     def _find_qmclaw_root(self) -> Path:
-        """找到 QMClaw 根目录
+        """找到 QMClaw/厂商栈根目录（与 quantum_service/labrad_client.py 对齐）。
 
-        向上查找含 measure_scripts 的目录。找不到时直接抛错，
-        而不是回退到写死的旧路径。
+        优先级：config/system.json 的 lqcs.paths.backend_dir → env BACKEND_DIR
+        → 从本文件向上查找含 measure_scripts 的祖先目录。三者都没有才抛错。
         """
+        try:
+            from services.common.config import get_labrad_paths
+
+            configured = get_labrad_paths().get("backend_dir") or os.environ.get("BACKEND_DIR")
+        except ImportError:
+            configured = os.environ.get("BACKEND_DIR")
+        if configured:
+            root = Path(configured).expanduser().resolve()
+            if root.exists():
+                return root
+            raise RuntimeError(f"Configured backend_dir does not exist: {root}")
+
         current = Path(__file__).resolve().parent  # .../services/analysis_service
         for _ in range(10):
             if (current / "measure_scripts").exists():
@@ -158,14 +213,24 @@ class AnalysisService(BaseService):
         raise RuntimeError(
             f"QMClaw root not found from {Path(__file__).resolve()} — "
             "expected an ancestor directory containing 'measure_scripts'. "
-            "Set BACKEND_DIR / MEASURE_SCRIPTS env vars if the repo layout is non-standard."
+            "Set lqcs.paths.backend_dir in system.json (or BACKEND_DIR) if the layout is non-standard."
         )
 
     def _setup_paths(self):
-        """设置 Python 路径"""
-        root = self._find_qmclaw_root()
-        sq_workflow = root / "measure_scripts" / "measure_scripts" / "sq_workflow"
-        measure_scripts = root / "measure_scripts" / "measure_scripts"
+        """设置 Python 路径（config/env 优先，与 quantum_service/labrad_client.py 对齐）。"""
+        try:
+            from services.common.config import get_labrad_paths
+
+            configured_scripts = get_labrad_paths().get("measure_scripts") or os.environ.get("MEASURE_SCRIPTS")
+        except ImportError:
+            configured_scripts = os.environ.get("MEASURE_SCRIPTS")
+
+        if configured_scripts:
+            measure_scripts = Path(configured_scripts).expanduser().resolve()
+        else:
+            root = self._find_qmclaw_root()
+            measure_scripts = root / "measure_scripts" / "measure_scripts"
+        sq_workflow = measure_scripts / "sq_workflow"
 
         for _path in [str(sq_workflow), str(measure_scripts)]:
             if _path not in sys.path and os.path.exists(_path):
@@ -443,6 +508,22 @@ class AnalysisService(BaseService):
             return self._handle_plot_offline_v2(data)
         elif path == "/plot/online/v2":
             return self._handle_plot_online_v2(data)
+        elif path == "/plot/vendor/fitdata":
+            return self._handle_plot_vendor_fitdata(data)
+        elif path == "/fit":
+            return self._handle_fit(data)
+        elif path == "/fit/kinds":
+            return self._handle_fit_kinds()
+        elif path == "/metrics/convert":
+            return self._handle_metrics_convert(data)
+        elif path == "/metrics/schema":
+            return {"success": True, **describe_conversion()}
+        elif path == "/health/report":
+            return self._handle_health_report(data)
+        elif path == "/replay/datasets":
+            return self._handle_datasets_offline(query)
+        elif path == "/replay/plot":
+            return self._handle_replay_plot(data)
         elif path == "/variants/types":
             return self._handle_variant_types()
         elif path == "/variants/generate":
@@ -651,6 +732,244 @@ class AnalysisService(BaseService):
             return {"error": str(e), "plotPath": None}
 
     @serialized_plot
+    # ── 语义拟合 / 指标换算 / 离线复现（阶段2 收口） ──────────────────────
+
+    def _handle_fit_kinds(self) -> Dict[str, Any]:
+        return {
+            "success": True,
+            "kinds": fitting.kinds(),
+            "aliases": dict(fitting.KIND_ALIASES),
+            "engines": {"scipy": True, "lqcs": _lqcs_available()},
+            "r2_warn_threshold": fitting.R2_WARN_THRESHOLD,
+            "note": "kind 只是物理口径；具体实验支持哪些 kind 见 quantum_service 的 GET /experiments/catalog",
+        }
+
+    def _handle_health_report(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """DataVault 单比特体检：离线读 HDF5，按比特汇总性质并判活。
+
+        body: {vault_dir, start?, end?}
+        返回: {success, count, alive, vault, start, end, rows, csv, markdown}
+
+        这是**只读离线**计算：不连 LabRAD、不下发任何代码，因此不受写闸门约束
+        （与 quantum_service 的只读端点同一口径）。
+        """
+        vault = str(data.get("vault_dir") or data.get("vault") or "").strip()
+        if not vault:
+            return error_envelope("validation_error", "vault_dir 必填（DataVault 会话目录）")
+        vault_path = Path(vault)
+        if not vault_path.exists():
+            return error_envelope("validation_error", f"目录不存在: {vault}")
+        try:
+            start = int(data["start"]) if data.get("start") is not None else None
+            end = int(data["end"]) if data.get("end") is not None else None
+        except (TypeError, ValueError):
+            return error_envelope("validation_error", "start/end 必须是整数")
+        try:
+            from .health_report import analyze, build_csv, build_markdown
+        except Exception as exc:  # noqa: BLE001
+            return error_envelope(
+                "backend_unavailable",
+                f"体检模块不可用（缺 h5py/scipy？）: {type(exc).__name__}: {exc}",
+            )
+        try:
+            rows = analyze(str(vault_path), start, end)
+        except Exception as exc:  # noqa: BLE001
+            return error_envelope(
+                "internal_error", f"体检失败: {type(exc).__name__}: {exc}"
+            )
+        alive = [r for r in rows if r.get("alive")]
+        return {
+            "success": True,
+            "count": len(rows),
+            "alive": len(alive),
+            "vault": str(vault_path),
+            "start": start,
+            "end": end,
+            "rows": _json_safe(rows),
+            "csv": build_csv(rows),
+            "markdown": build_markdown(rows, str(vault_path), start, end),
+        }
+
+    def _handle_metrics_convert(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        metrics = data.get("metrics")
+        if metrics is None:
+            metrics = {k: v for k, v in data.items() if k not in ("metrics",)}
+        if not isinstance(metrics, dict):
+            return {"success": False, **error_envelope("validation_error", "metrics 必须是对象")}
+        evidence, notes = to_evidence(metrics)
+        return {"success": True, "metrics": metrics, "evidence": evidence, "notes": notes}
+
+    def _series_for(self, data: Dict[str, Any]):
+        """拿到 ``(x, y, meta)``。
+
+        取数顺序：
+
+        1. 内联 ``x`` / ``y``（工具与测试用）；
+        2. **真机裸号**（如 ``5210``）→ ``series_source`` 直读厂商 DataVault
+           （只读；按文件名列名选列、按厂商口径换算单位）；
+        3. 回落离线库（``日期_编号`` 形式的离线数据集，如 ``20251103_00001``）。
+        """
+        xs = data.get("x")
+        ys = data.get("y")
+        dataset_id = data.get("dataset_id") or data.get("dataset")
+        if xs is not None and ys is not None:
+            x, y = fitting.extract_series({"x": xs, "y": ys})
+            return x, y, {"dataset_id": dataset_id, "source": "inline"}
+        if not dataset_id:
+            raise ValueError("dataset_id（或内联 x / y）是必填的")
+        dataset_id = str(dataset_id).strip()
+        kind = str(data.get("kind") or "").strip()
+        session_path = (
+            data.get("session_path")
+            or data.get("sessionPath")
+            or getattr(self, "_session_path", None)
+        )
+        vault_error: Optional[str] = None
+        series = None
+        try:
+            from . import series_source
+
+            series = series_source.series_for_dataset(
+                dataset_id, kind=kind or None, session_path=session_path
+            )
+        except Exception as exc:  # noqa: BLE001 —— 直读失败要回落离线库，不能炸掉端点
+            vault_error = f"{exc.__class__.__name__}: {exc}"
+        if series:
+            return series["x"], series["y"], {
+                "dataset_id": dataset_id,
+                "source": "datavault",
+                "info": {
+                    "experiment_type": series.get("experiment_type"),
+                    "qubit": series.get("qubit"),
+                },
+                "kind": series.get("kind"),
+                "fixed_offset": series.get("fixed_offset"),
+                "aux": series.get("aux") or {},
+                "unit_notes": series.get("unit_notes") or [],
+                "warnings": series.get("warnings") or [],
+                "file_path": series.get("file_path"),
+            }
+        if self._offline_provider is None:
+            raise RuntimeError(
+                f"数据集 {dataset_id} 取不到：真机 DataVault 直读未命中"
+                + (f"（{vault_error}）" if vault_error else "")
+                + "，且离线数据不可用（offline_data_provider 未初始化）"
+            )
+        try:
+            lab = OfflineDataLab(self._offline_provider)
+            lab.loadDatasetById(dataset_id)
+            info = lab.get_current_info() or {}
+            x, y = fitting.extract_series(lab.data)
+        except Exception as exc:
+            raise RuntimeError(
+                f"数据集 {dataset_id} 取不到：真机 DataVault 直读未命中"
+                + (f"（{vault_error}）" if vault_error else "")
+                + f"，离线库也没有（{exc}）"
+            ) from exc
+        return x, y, {"dataset_id": dataset_id, "source": "offline", "info": info}
+
+    def _resolve_fit_kind(self, requested: str, meta: Dict[str, Any]) -> str:
+        """定拟合用的 kind：调用方给的 → 数据集文件名推的 → 数据集自带的。
+
+        真机 run 里 stage 名与厂商实验名可能对不上（``alphafine`` 那一步落的是
+        ``Ramsey df`` 数据集），所以允许用数据集自身的实验名兜底。
+        """
+        info = meta.get("info") or {}
+        for candidate in (requested, meta.get("kind") or "", info.get("experiment_type") or ""):
+            if candidate and fitting.normalize_kind(candidate) in fitting.FITTERS:
+                return candidate
+        return requested
+
+    def _handle_fit(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(data.get("kind") or "").strip()
+        try:
+            x, y, meta = self._series_for(data)
+        except Exception as exc:
+            return {"success": False, **error_envelope("not_found", str(exc))}
+        info = meta.get("info") or {}
+        kind = self._resolve_fit_kind(kind, meta)
+        if not kind:
+            kind = str(info.get("experiment_type") or "").strip()
+        engine = str(data.get("engine") or "scipy").strip().lower()
+        if engine not in ("scipy", "lqcs", "auto"):
+            return {
+                "success": False,
+                **error_envelope("validation_error", f"engine 只能是 scipy / lqcs / auto，收到 {engine!r}"),
+            }
+        if not kind:
+            return {
+                "success": False,
+                **error_envelope("validation_error", "kind 是必填的（数据集里也没有 experiment_type）"),
+            }
+        result = fitting.analyse(
+            kind,
+            {"x": x, "y": y},
+            engine=engine,
+            fixed_offset=meta.get("fixed_offset"),
+            aux=meta.get("aux") or None,
+        )
+        payload: Dict[str, Any] = {
+            "success": bool(result.get("ok")),
+            "dataset_id": meta.get("dataset_id"),
+            "qubit": info.get("qubit") or data.get("qubit"),
+            "experiment_type": info.get("experiment_type"),
+            "data_source": meta.get("source"),
+            "source": meta.get("source"),
+            **result,
+        }
+        # 取数侧的口径说明（单位换算、列口径）与拟合侧 warnings 合并
+        extra_notes = list(meta.get("unit_notes") or []) + list(meta.get("warnings") or [])
+        if extra_notes:
+            payload["warnings"] = list(payload.get("warnings") or []) + extra_notes
+        if meta.get("file_path"):
+            payload["dataset_file"] = meta["file_path"]
+        if result.get("ok"):
+            evidence, notes = to_evidence(result.get("metrics") or {})
+            payload.update({"evidence": evidence, "conversion_notes": notes})
+            if data.get("do_plot"):
+                try:
+                    payload["plot_url"] = self._render_fit_plot(kind, x, y, result)
+                except Exception as exc:  # 出图失败不影响拟合结论
+                    payload.setdefault("warnings", []).append(f"出图失败：{exc}")
+        else:
+            payload.setdefault("error", result.get("reason"))
+            payload.setdefault("error_code", "fit_failed")
+        return payload
+
+    def _render_fit_plot(self, kind: str, x, y, result: Dict[str, Any]) -> str:
+        """把散点 + 关键物理量画一张图，存到 web/public/plots 并返回相对 URL。"""
+        import uuid
+
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        fig, ax = plt.subplots(figsize=(7.2, 4.2), dpi=self._default_dpi)
+        try:
+            ax.plot(x, y, "o", ms=4, color="#1E4FA8", label="data")
+            metrics = result.get("metrics") or {}
+            summary = " · ".join(f"{k}={v:g}" if isinstance(v, (int, float)) else f"{k}={v}" for k, v in metrics.items())
+            ax.set_title(f"{kind}: {summary}")
+            ax.set_xlabel("x")
+            ax.set_ylabel("signal")
+            ax.grid(True, alpha=0.3)
+            fig.tight_layout()
+            name = f"fit_{fitting.normalize_kind(kind)}_{uuid.uuid4().hex[:8]}.png"
+            path = PLOTS_DIR / name
+            fig.savefig(path, format="png", bbox_inches="tight")
+        finally:
+            plt.close(fig)
+        return f"/plots/{name}"
+
+    def _handle_replay_plot(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """离线复现：按 dataset_id 重新拟合并出图（不依赖厂商 qter.fitData）。"""
+        body = dict(data)
+        body.setdefault("do_plot", True)
+        body.setdefault("engine", "scipy")
+        return self._handle_fit(body)
+
     def _handle_plot_offline_v2(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """
         新版离线绘图接口
@@ -928,6 +1247,297 @@ class AnalysisService(BaseService):
             _log(f"Online v2 plot error: {e}\n{traceback.format_exc()}")
             return {"error": str(e), "success": False}
 
+    def _lqcs_python(self) -> str:
+        """lqcs env 解释器路径：env → 配置 → 常见安装路径。"""
+        cfg = config.load_system_config() if hasattr(config, "load_system_config") else {}
+        return (
+            os.environ.get("QMCLAW_LQCS_PYTHON")
+            or (cfg.get("lqcs", {}).get("gateway", {}).get("lqcs_env_python") or "")
+            or r"D:\anaconda3\envs\lqcs\python.exe"
+        )
+
+    def _plot_worker_reader_loop(self, proc: subprocess.Popen, generation: int) -> None:
+        """常驻 worker 的 stdout 读线程：按 id 把 JSON 响应分发给等待中的请求。"""
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    reply = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    _log(f"plot worker 发出非 JSON 行: {line[:200]}")
+                    continue
+                if reply.get("ready") is True:
+                    _log(f"plot worker ready (pid={reply.get('pid')}, gen={generation})")
+                    if generation == self._plot_worker_gen:
+                        self._plot_worker_ready.set()
+                    continue
+                if reply.get("ready") is False:
+                    _log(f"plot worker 预加载失败: {reply.get('error')}")
+                    continue
+                req_id = str(reply.get("id") or "")
+                with self._plot_worker_lock:
+                    pending = self._plot_worker_pending.pop(req_id, None)
+                    if pending is not None:
+                        pending["result"] = reply
+                        pending["event"].set()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"plot worker 读线程退出: {type(exc).__name__}: {exc}")
+        finally:
+            if generation == self._plot_worker_gen:
+                self._plot_worker_ready.clear()
+            # worker 死亡时唤醒所有等待者，让它们走降级路径，而不是傻等到超时
+            with self._plot_worker_lock:
+                pending_items = list(self._plot_worker_pending.values())
+                self._plot_worker_pending.clear()
+            for pending in pending_items:
+                pending["result"] = {"success": False, "error": "plot worker 已退出"}
+                pending["event"].set()
+
+    def _ensure_plot_worker(self, exe: str, root: Path) -> bool:
+        """确保常驻 worker 已启动且预热完成（进程存活 + READY 握手）。"""
+        if os.environ.get("QMCLAW_PLOT_WORKER", "1").strip().lower() in {"0", "false", "off", "no"}:
+            return False
+
+        with self._plot_worker_lock:
+            proc = self._plot_worker
+            if proc is not None and proc.poll() is None and self._plot_worker_ready.is_set():
+                return True
+            # 旧 worker 死亡/卡住：先收尸，再拉新的一代
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            self._plot_worker_ready.clear()
+            worker_script = root / "scripts" / "plot_worker.py"
+            if not worker_script.is_file():
+                _log(f"plot_worker.py 不存在，走单发降级: {worker_script}")
+                return False
+
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["MPLBACKEND"] = "Agg"
+            gen = self._plot_worker_gen + 1
+            try:
+                proc = subprocess.Popen(
+                    [exe, "-u", str(worker_script)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=sys.stderr,  # 供应商 print 直接进服务日志，避免管道死锁
+                    cwd=str(root), env=env,
+                    # 常驻 worker 也别弹控制台窗口（analysis_service 是 detached 无 console，
+                    # Windows 下不隐藏会给每个 python 子进程新建一个终端窗口）。
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                _log(f"启动 plot worker 失败，走单发降级: {type(exc).__name__}: {exc}")
+                return False
+            self._plot_worker = proc
+            self._plot_worker_gen = gen
+            reader = threading.Thread(
+                target=self._plot_worker_reader_loop, args=(proc, gen),
+                name=f"plot-worker-reader-{gen}", daemon=True,
+            )
+            self._plot_worker_reader = reader
+            reader.start()
+
+        # 等待 READY（首次预加载 lqms/torch 约 5s；超时则放弃 worker）
+        if not self._plot_worker_ready.wait(timeout=30):
+            _log("plot worker 30s 未 READY，走单发降级")
+            self._stop_plot_worker()
+            return False
+        return self._plot_worker_ready.is_set()
+
+    def _stop_plot_worker(self) -> None:
+        """停止常驻 worker（服务退出 / 预加载失败时调用）。"""
+        with self._plot_worker_lock:
+            proc = self._plot_worker
+            self._plot_worker = None
+            self._plot_worker_gen += 1
+            self._plot_worker_ready.clear()
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _call_plot_worker(self, payload: Dict[str, Any], timeout: float = 30.0) -> Optional[dict]:
+        """通过常驻 worker 执行一次绘图；不可用时返回 None 让调用方降级。"""
+        if not self._ensure_plot_worker(payload["_exe"], payload["_root"]):
+            return None
+        req_id = uuid.uuid4().hex[:12]
+        event = threading.Event()
+        entry: Dict[str, Any] = {"event": event, "result": None}
+        with self._plot_worker_lock:
+            proc = self._plot_worker
+            if proc is None or proc.poll() is not None:
+                return None
+            self._plot_worker_pending[req_id] = entry
+            try:
+                assert proc.stdin is not None
+                line = json.dumps({"id": req_id, "cmd": "plot", **{k: v for k, v in payload.items()
+                                                                   if not k.startswith("_")}},
+                                  ensure_ascii=False, separators=(",", ":")) + "\n"
+                # Popen(stdin=PIPE) 是二进制管道：写 str 会抛
+                # "a bytes-like object is required, not 'str'"，导致每次都走单发降级。
+                proc.stdin.write(line.encode("utf-8"))
+                proc.stdin.flush()
+            except Exception as exc:  # noqa: BLE001
+                self._plot_worker_pending.pop(req_id, None)
+                _log(f"写 plot worker 请求失败，走单发降级: {exc}")
+                return None
+        if not event.wait(timeout):
+            with self._plot_worker_lock:
+                self._plot_worker_pending.pop(req_id, None)
+            _log(f"plot worker 请求超时（{timeout}s），重启并走单发降级")
+            self._stop_plot_worker()
+            return None
+        result = entry["result"]
+        if not result or not result.get("success"):
+            _log(f"plot worker 绘图失败，走单发降级: {(result or {}).get('error', 'unknown')}")
+            # 单次业务失败不必杀 worker；但 worker 明确报错时也重启，避免坏状态累积
+            if result is None:
+                self._stop_plot_worker()
+            return None
+        return result
+
+    def _run_fitdata_subprocess(self, payload: Dict[str, Any], exe: str, root: Path) -> dict:
+        """兼容旧路径：每次起一个 lqcs env 子进程跑 fitdata_runner.py（worker 降级用）。"""
+        import tempfile
+
+        runner = root / "scripts" / "fitdata_runner.py"
+        if not runner.is_file():
+            return {"success": False, "error": f"fitdata_runner.py 不存在: {runner}"}
+        with tempfile.TemporaryDirectory(prefix="qmclaw-fitdata-") as td:
+            req_file = Path(td) / "req.json"
+            res_file = Path(td) / "res.json"
+            req_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["MPLBACKEND"] = "Agg"
+            try:
+                proc = subprocess.run(
+                    [exe, str(runner), str(req_file), str(res_file)],
+                    capture_output=True, text=True, encoding="utf-8",
+                    cwd=str(root), env=env, timeout=120,
+                    # 降级路径也不能弹控制台窗口：这是用户看到「刷新一次弹 N 个终端」的
+                    # 直接来源。worker 正常时常走不到这里，但兜底必须同样安静。
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+            except subprocess.TimeoutExpired:
+                return {"success": False, "error": "qter.fitData 子进程超时（120s）"}
+            except Exception as exc:  # noqa: BLE001
+                return {"success": False, "error": f"启动 fitdata 子进程失败: {type(exc).__name__}: {exc}"}
+
+            if not res_file.is_file():
+                tail = (proc.stderr or "").strip().splitlines()[-5:]
+                return {
+                    "success": False,
+                    "error": f"fitdata 子进程未写结果（exit={proc.returncode}）: {tail}",
+                }
+            try:
+                return json.loads(res_file.read_text(encoding="utf-8-sig"))
+            except Exception as exc:  # noqa: BLE001
+                return {"success": False, "error": f"解析 fitdata 结果失败: {exc}"}
+
+    def before_stop(self):
+        """服务停止时收掉常驻 lqcs worker，避免孤儿进程。"""
+        self._stop_plot_worker()
+        super().before_stop()
+
+    def _handle_plot_vendor_fitdata(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /plot/vendor/fitdata — 在 lqcs 环境用厂商工具出图（qter/px）。
+
+        analysis_service 跑在 base 解释器，没有 lqms/labrad，进程内跑不了厂商
+        QubitUpdater/px。优先走常驻 lqcs worker（预加载 lqms/torch，单次 <0.3s）；
+        worker 不可用/超时/报错时自动降级回每次起子进程的旧路径，保证出图不断。
+
+        请求: {"dataset_num": 4, "session_path": ["", "LQHL", "test", "..."],
+               "tool": "fitdata" | "px", "plot_command": "多行厂商绘图命令"}
+        返回: {"success": true, "image_url": "/plots/xxx.png", "fit_metrics": {...},
+               "source": "qter.fitData (lqcs env subprocess)"}
+
+        ``tool="px"`` 时在 lqcs env 执行 ``px.XEB(data,[N],collect=True,do_plot=True)``；
+        传 ``plot_command`` 则执行任意厂商绘图命令（import + 表达式），两者都
+        由 fitdata_runner.py 的 run_plot_request() 统一处理，绝不在 base 主进程 import lqms。
+        """
+        # 本机 lqcs 解释器：优先配置，其次常见安装路径；两者都不存在就明确报错
+        exe = self._lqcs_python()
+        if not os.path.isfile(exe):
+            return {
+                "success": False,
+                "error": f"lqcs env python 不存在: {exe}（用 QMCLAW_LQCS_PYTHON 或配置 lqcs.gateway.lqcs_env_python 指定）",
+            }
+
+        try:
+            dataset_num = int(data.get("dataset_num"))
+        except (TypeError, ValueError):
+            return {"success": False, "error": "dataset_num 必须是整数（LabRAD DataVault 数据集编号，如 4）"}
+
+        session = data.get("session_path") or self._session_path or ["", "LQHL", "test", "20251103_LD_SQ"]
+        if isinstance(session, str):
+            session = [s for s in session.split("/") if s]
+
+        plots_dir = PLOTS_DIR
+        plots_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"vendor_fitdata_{uuid.uuid4().hex[:10]}.png"
+        output = plots_dir / filename
+
+        root = Path(__file__).resolve().parent.parent.parent  # server/
+        runner = root / "scripts" / "fitdata_runner.py"
+        if not runner.is_file():
+            return {"success": False, "error": f"fitdata_runner.py 不存在: {runner}"}
+
+        # 把绘图工具/命令透传给 lqcs env runner：XEB 走 px.XEB，
+        # 其余实验走 qter.fitData；多行命令用 plot_command 显式传入。
+        tool = str(data.get("tool") or "fitdata").strip().lower()
+        if tool not in {"fitdata", "qter", "px", "px.xeb", "xeb"}:
+            return {"success": False, "error": f"未知绘图工具: {tool}"}
+        plot_command = data.get("plot_command")
+        if plot_command is not None:
+            plot_command = str(plot_command)
+        payload = {
+            "dataset_num": dataset_num,
+            "session": session,
+            "output": str(output),
+            "tool": "px" if tool in {"px", "px.xeb", "xeb"} else "fitdata",
+            "plot_command": plot_command,
+        }
+
+        # 优先常驻 worker；不可用则自动降级到单发子进程（raw/offline/v2 兜底链路不变）
+        worker_payload = dict(payload)
+        worker_payload["_exe"] = exe
+        worker_payload["_root"] = root
+        result = self._call_plot_worker(worker_payload) or self._run_fitdata_subprocess(payload, exe, root)
+
+        if not result.get("success"):
+            return {"success": False, **{k: v for k, v in result.items() if k != "success"}}
+
+        return {
+            "success": True,
+            "image_url": f"/plots/{filename}",
+            "dataset_id": str(dataset_num),
+            "dataset_name": result.get("dataset_name", ""),
+            "fit_metrics": result.get("metrics", {}),
+            "source": result.get("source", "qter.fitData"),
+            "session_path": session,
+        }
+
     def _extract_fit_metrics(self, cmd_result: Any) -> Dict[str, float]:
         """从 fitData 返回值里抽标量指标，并统一成 *_us 命名。"""
         metrics: Dict[str, float] = {}
@@ -989,47 +1599,38 @@ class AnalysisService(BaseService):
             return None
 
     def _execute_plot_command(self, command: str, context: Dict[str, Any]) -> Any:
+        """执行厂商绘图命令（支持多行 import / px.XEB / qter.fitData 等表达式）。
+
+        旧实现只 regex 解析 ``qter.fitData(...)`` 的参数，``px.XEB``、前置
+        import 和任何多行命令都会被静默吞掉并退化为 raw 散点。这里改为
+        AST 切分：除最后一条表达式外的语句在命名空间里 exec（import、赋值、
+        T1 zpa 注入都可行），最后一条表达式 eval 后作为结果返回。
         """
-        执行绘图命令
+        if not command or not command.strip():
+            return None
 
-        Args:
-            command: 绘图命令，如 "qter.fitData(collect=True, do_plot=True)"
-            context: 执行上下文
+        namespace: Dict[str, Any] = dict(context)
+        namespace.setdefault("__builtins__", __builtins__)
+        tree = ast.parse(command, filename="<plot-command>", mode="exec")
+        body = list(tree.body)
+        if not body:
+            return None
 
-        Returns:
-            执行结果
-        """
-        # 解析命令中的参数
-        params = {}
-        param_match = re.search(r'qter\.fitData\((.*?)\)', command)
-        if param_match:
-            param_str = param_match.group(1)
-            for part in param_str.split(','):
-                part = part.strip()
-                if '=' in part:
-                    key, value = part.split('=', 1)
-                    key = key.strip()
-                    value = value.strip()
-                    # 转换布尔值
-                    if value == 'True':
-                        params[key] = True
-                    elif value == 'False':
-                        params[key] = False
-                    else:
-                        try:
-                            params[key] = int(value)
-                        except ValueError:
-                            try:
-                                params[key] = float(value)
-                            except ValueError:
-                                params[key] = value
+        result: Any = None
+        if isinstance(body[-1], ast.Expr) and not isinstance(body[-1].value, ast.Constant):
+            head = body[:-1]
+            if head:
+                exec(
+                    compile(ast.Module(body=head, type_ignores=[]), "<plot-command>", "exec"),
+                    namespace,
+                )
+            expr = ast.Expression(body=body[-1].value)
+            ast.fix_missing_locations(expr)
+            result = eval(compile(expr, "<plot-command>", "eval"), namespace)
+        else:
+            exec(compile(tree, "<plot-command>", "exec"), namespace)
 
-        # 执行 qter.fitData
-        qter = context.get("qter")
-        if qter and hasattr(qter, 'fitData'):
-            return qter.fitData(**params)
-
-        return None
+        return result
 
     # ══════════════════════════════════════════════════════════════════════════════
     # 变体生成 API
@@ -1499,9 +2100,9 @@ class AnalysisService(BaseService):
             fig = plt.figure(figsize=self._default_figsize)
 
             if plot_command.strip():
-                # 执行自定义命令
+                # 执行自定义命令（AST：支持多行 import/赋值 + 末句表达式返回值）
                 try:
-                    exec(plot_command, {
+                    self._execute_plot_command(plot_command, {
                         "plt": plt,
                         "np": np,
                         "x": x,
@@ -1738,9 +2339,9 @@ class AnalysisService(BaseService):
             # 确保是干净的 matplotlib 状态
             plt.close('all')
 
-            # 执行绘图命令（qter.fitData 会创建自己的 figure）
+            # 执行绘图命令（AST：多行 import / px.XEB / qter.fitData 都能跑）
             try:
-                exec(plot_cmd, {
+                self._execute_plot_command(plot_cmd, {
                     "plt": plt,
                     "np": np,
                     "qter": self._qter,

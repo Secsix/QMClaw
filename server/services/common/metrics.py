@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER_ROOT = os.path.dirname(os.path.dirname(_HERE))  # .../server
@@ -84,6 +84,28 @@ def evaluate_contrast(value: float, criteria: Optional[Dict[str, Any]] = None) -
     else:
         verdict, ok, nxt = "good", True, semantics.get("good", "")
     return _result("contrast", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_snr_readout(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """读出 SNR（sep/sigma）单列判据 —— 与 contrast **分开**判定，不参与 contrast 判级。
+
+    口径与阈值全部来自 ``lab_criteria.json`` 的 ``metrics.snr_readout``（唯一真源），
+    本函数不写死任何数值。分界依据见该条目的 ``calibration_basis``。
+    """
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "snr_readout")
+    th = d.get("thresholds") or {}
+    v = float(value)
+    unusable = float(th.get("unusable", 1.0))
+    good = float(th.get("good", 2.0))
+    semantics = d.get("threshold_semantics") or {}
+    if v < unusable:
+        verdict, ok, nxt = "unusable", False, semantics.get("unusable", "")
+    elif v < good:
+        verdict, ok, nxt = "weak_but_usable", True, semantics.get("weak_but_usable", "")
+    else:
+        verdict, ok, nxt = "good", True, semantics.get("good", "")
+    return _result("snr_readout", v, verdict, th, ok, nxt, criteria)
 
 
 def evaluate_dmu_sig(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -171,6 +193,43 @@ def evaluate_cphase(value_rad: float, criteria: Optional[Dict[str, Any]] = None)
     return out
 
 
+def frame_tolerance_rad(criteria: Optional[Dict[str, Any]] = None) -> float:
+    """动力学相位残差的容差口径（rad）。
+
+    frame 与 cphase **共用同一容差**（pair scope 的口径约定）。
+    读取顺序：``metrics.cphase.thresholds.tolerance_rad``（现行写法）→
+    ``metrics.cphase.tolerance_rad``（旧写法）→ 0.05 兜底。
+    """
+    criteria = criteria or load_criteria()
+    cphase = ((criteria.get("metrics") or {}).get("cphase") or {})
+    raw = (cphase.get("thresholds") or {}).get("tolerance_rad")
+    if raw is None:
+        raw = cphase.get("tolerance_rad")
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.05
+
+
+def evaluate_frame_residual(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """补偿后的动力学相位残差是否达标（pair scope）。
+
+    残差是「相对 0 的偏移」，不是「离 π 多远」：``|残差| <= tolerance_rad`` 才算已补偿。
+    返回字段与 legacy 判定逐字一致（``ok`` / ``verdict`` / ``residual_rad`` / ``tolerance_rad``），
+    保证声明式引擎与 legacy 的 metrics 输出可逐条比对。
+    """
+    criteria = criteria or load_criteria()
+    v = float(value)
+    tol = frame_tolerance_rad(criteria)
+    ok = abs(v) <= tol
+    return {
+        "ok": ok,
+        "verdict": "corrected" if ok else "uncorrected",
+        "residual_rad": abs(v),
+        "tolerance_rad": tol,
+    }
+
+
 def evaluate_cz_leakage(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """漏到 |2> 能级的占比是否在上界内（上界越小越好）。"""
     criteria = criteria or load_criteria()
@@ -193,7 +252,7 @@ def evaluate_cz_gate_fidelity(value: float, criteria: Optional[Dict[str, Any]] =
     d = metric_def(criteria, "cz_gate_fidelity")
     th = d.get("thresholds") or {}
     v = float(value)
-    min_fidelity = float(th.get("min_fidelity", 0.99))
+    min_fidelity = float(th.get("min_fidelity", 0.98))
     ok = v >= min_fidelity
     verdict = "verified" if ok else "degraded"
     nxt = "" if ok else "CZ 门保真度 %.4f 低于 %.4f：退回相位标定（回退边 gate_verified -> phase_locked）" % (
@@ -201,6 +260,178 @@ def evaluate_cz_gate_fidelity(value: float, criteria: Optional[Dict[str, Any]] =
         min_fidelity,
     )
     return _result("cz_gate_fidelity", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_bell_fidelity(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Bell 态保真度是否达下界（pair scope：|Φ+⟩ 的 P00+P11）。"""
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "bell_fidelity")
+    th = d.get("thresholds") or {}
+    v = float(value)
+    min_fidelity = float(th.get("min_fidelity", 0.80))
+    ok = v >= min_fidelity
+    verdict = "verified" if ok else "degraded"
+    nxt = "" if ok else "Bell 保真度 %.4f 低于 %.4f：先修两比特制备（回到 pair_calibrated）" % (
+        v,
+        min_fidelity,
+    )
+    return _result("bell_fidelity", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_cz_fidelity(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """CZ 门保真度（裸口径，未扣 reference）是否达下界。"""
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "cz_fidelity")
+    th = d.get("thresholds") or {}
+    v = float(value)
+    min_fidelity = float(th.get("min_fidelity", 0.90))
+    ok = v >= min_fidelity
+    verdict = "verified" if ok else "degraded"
+    nxt = "" if ok else "CZ 保真度 %.4f 低于 %.4f：退回相位标定" % (v, min_fidelity)
+    return _result("cz_fidelity", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_cz_parity(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """两比特 parity（理想 ±1，取绝对值）是否在下界之上。"""
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "cz_parity")
+    th = d.get("thresholds") or {}
+    v = abs(float(value))
+    parity_min = float(th.get("parity_min", 0.50))
+    ok = v >= parity_min
+    verdict = "correlated" if ok else "uncorrelated"
+    nxt = "" if ok else "parity %.4f 低于 %.4f：两比特门没建立关联，回到工作点重选" % (v, parity_min)
+    return _result("cz_parity", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_cz_refsub(
+    pauli_error: Optional[float] = None,
+    gate_fidelity: Optional[float] = None,
+    criteria: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """CZ 同轮 reference 扣减口径：e_CZ = (e_cycle - e_ref) / (1 - e_ref)。
+
+    value 可以是标量（当作 pauli_error），也可以是 {"pauli_error":..., "gate_fidelity":...}。
+    """
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "cz_refsub")
+    th = d.get("thresholds") or {}
+    max_e = float(th.get("max_pauli_error_refsub", 0.025))
+    target_f = float(th.get("target_gate_fidelity", 0.98))
+    problems = []
+    if pauli_error is not None and float(pauli_error) > max_e:
+        problems.append("e_CZ=%.4f > %.4f" % (float(pauli_error), max_e))
+    if gate_fidelity is not None and float(gate_fidelity) < target_f:
+        problems.append("F_avg=%.4f < %.4f" % (float(gate_fidelity), target_f))
+    ok = not problems
+    verdict = "good" if ok else "poor"
+    nxt = "" if ok else "CZ 扣减口径不达标：" + "；".join(problems)
+    out = _result(
+        "cz_refsub",
+        {"pauli_error": pauli_error, "gate_fidelity": gate_fidelity},
+        verdict, th, ok, nxt, criteria,
+    )
+    return out
+
+
+def evaluate_drag_delta(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """DRAG 系数偏差是否在容差内（pulse scope 的第一级判据）。"""
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "drag_delta")
+    th = d.get("thresholds") or {}
+    v = abs(float(value))
+    max_abs = float(th.get("max_abs", 0.05))
+    ok = v <= max_abs
+    verdict = "tuned" if ok else "off_target"
+    nxt = "" if ok else "DRAG 偏差 %.4f 超过 %.4f：重标 alpha（自环 drag_tuned--self--drag）" % (v, max_abs)
+    return _result("drag_delta", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_single_qubit_fidelity(value: float, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """单比特门保真度是否达下界（pulse scope 的第二级判据）。"""
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "single_qubit_fidelity")
+    th = d.get("thresholds") or {}
+    v = float(value)
+    min_fidelity = float(th.get("min_fidelity", 0.999))
+    ok = v >= min_fidelity
+    verdict = "verified" if ok else "degraded"
+    nxt = "" if ok else "单比特保真度 %.4f 低于 %.4f：回到 DRAG 重标（回退 drag_tuned）" % (v, min_fidelity)
+    return _result("single_qubit_fidelity", v, verdict, th, ok, nxt, criteria)
+
+
+def evaluate_s21_dip(value: Any, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """读出腔 S21 谷判据：谷够深（<= min_depth_db）且频偏不超（<= max_offset_from_fread_mhz）。
+
+    value 可以是标量（当作 depth_db），也可以是 dict：
+    ``{"depth_db":..., "offset_from_fread_mhz":...}``，或分析服务的原始键
+    ``{"amp_amp0_min":..., "fread_meas_amp0":..., "fread_ref":...}``（此时按 argmin 幅度当深度、
+    测量频率与参考频率之差当频偏）。阈值全部来自 lab_criteria.json，本模块不写死。
+    """
+    criteria = criteria or load_criteria()
+    d = metric_def(criteria, "s21_dip")
+    th = d.get("thresholds") or {}
+    min_depth = float(th.get("min_depth_db", -20.0))
+    max_offset = float(th.get("max_offset_from_fread_mhz", 5.0))
+
+    def _f(v: Any) -> Optional[float]:
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    depth_db: Optional[float] = None
+    offset: Optional[float] = None
+    if isinstance(value, dict):
+        depth_db = _f(value.get("depth_db", value.get("depth", value.get("amp_amp0_min", value.get("amp_min")))))
+        offset = _f(value.get("offset_from_fread_mhz", value.get("offset_mhz", value.get("offset"))))
+        if offset is None and value.get("fread_ref") is not None:
+            measured = _f(value.get("fread_meas_amp0", value.get("fread_meas")))
+            ref = _f(value.get("fread_ref"))
+            if measured is not None and ref is not None:
+                offset = abs(measured - ref)
+    else:
+        depth_db = _f(value)
+
+    problems: List[str] = []
+    if depth_db is None:
+        problems.append("缺 dip 深度 depth_db")
+    elif depth_db > min_depth:
+        problems.append("dip 深度 %.2f dB 不够（需 <= %.2f dB）" % (depth_db, min_depth))
+    if offset is not None and offset > max_offset:
+        problems.append("读出腔频偏 %.2f MHz 超过 %.2f MHz" % (offset, max_offset))
+    ok = not problems
+    verdict = "good" if ok else "poor"
+    nxt = "" if ok else "S21 谷判据不达标：" + "；".join(problems)
+    return _result(
+        "s21_dip",
+        {"depth_db": depth_db, "offset_from_fread_mhz": offset},
+        verdict, th, ok, nxt, criteria,
+    )
+
+
+def evaluate_curve_points(
+    metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """曲线类证据（zpa_curve / t1_by_zpa）的有效点数是否够。value 可为数字或 {"points": n}。"""
+    criteria = criteria or load_criteria()
+    name = str(metric).strip()
+    d = metric_def(criteria, name)
+    th = d.get("thresholds") or {}
+    if isinstance(value, dict):
+        raw = value.get("points", value.get("n"))
+        if raw is None:
+            raw = value.get("value")
+    else:
+        raw = value
+    v = float(raw)
+    min_points = float(th.get("min_points", 5))
+    ok = v >= min_points
+    verdict = "mapped" if ok else "insufficient"
+    nxt = "" if ok else "%s 只有 %d 个有效点（需 >= %d）：补测（自环重扫）" % (name, int(v), int(min_points))
+    return _result(name, v, verdict, th, ok, nxt, criteria)
 
 
 def evaluate(metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -211,6 +442,8 @@ def evaluate(metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None)
         return evaluate_contrast(value, criteria)
     if name == "dmu_sig":
         return evaluate_dmu_sig(value, criteria)
+    if name in ("snr_readout", "readout_snr"):
+        return evaluate_snr_readout(value, criteria)
     if name == "t1":
         return evaluate_t1(value, criteria)
     if name == "t2_star":
@@ -221,10 +454,40 @@ def evaluate(metric: str, value: Any, criteria: Optional[Dict[str, Any]] = None)
         return evaluate_xeb(value, None, criteria)
     if name == "cphase":
         return evaluate_cphase(value, criteria)
+    if name in ("frame_residual", "frame_residual_rad"):
+        # frame 残差没有独立的判据条目：容差借 cphase 的（见 frame_tolerance_rad）
+        return evaluate_frame_residual(value, criteria)
     if name == "cz_leakage":
         return evaluate_cz_leakage(value, criteria)
     if name == "cz_gate_fidelity":
         return evaluate_cz_gate_fidelity(value, criteria)
+    if name == "bell_fidelity":
+        return evaluate_bell_fidelity(value, criteria)
+    if name == "cz_fidelity":
+        return evaluate_cz_fidelity(value, criteria)
+    if name == "cz_parity":
+        return evaluate_cz_parity(value, criteria)
+    if name == "cz_refsub":
+        if isinstance(value, dict):
+            return evaluate_cz_refsub(value.get("pauli_error"), value.get("gate_fidelity"), criteria)
+        return evaluate_cz_refsub(value, None, criteria)
+    # 宿主 qiskit CZ 模拟产出的原始指标名 → 上面的判据名
+    if name in ("cz_gate_fidelity_avg", "cz_fidelity_refsub"):
+        return evaluate_cz_gate_fidelity(value, criteria)
+    if name == "cz_error_refsub":
+        return evaluate_cz_refsub(value, None, criteria)
+    if name in ("bell_parity", "cz_parity_ref", "cz_parity_refsub", "parity_z", "parity_x"):
+        return evaluate_cz_parity(value, criteria)
+    if name == "leakage":
+        return evaluate_cz_leakage(value, criteria)
+    if name == "drag_delta":
+        return evaluate_drag_delta(value, criteria)
+    if name == "single_qubit_fidelity":
+        return evaluate_single_qubit_fidelity(value, criteria)
+    if name in ("zpa_curve", "t1_by_zpa"):
+        return evaluate_curve_points(name, value, criteria)
+    if name == "s21_dip":
+        return evaluate_s21_dip(value, criteria)
     raise KeyError("未知指标 %r；可用指标：%s" % (name, ", ".join(sorted((criteria.get("metrics") or {}).keys()))))
 
 
@@ -240,6 +503,11 @@ THRESHOLD_ALIASES: Dict[str, Dict[str, str]] = {
     "dmu_sig": {
         "min": "ambiguous", "ambiguous": "ambiguous",
         "target": "alive", "alive": "alive",
+    },
+    "snr_readout": {
+        "min": "unusable", "unusable": "unusable",
+        "weak": "weak_but_usable", "weak_but_usable": "weak_but_usable",
+        "target": "good", "good": "good",
     },
     "t1": {"min": "min_us", "min_us": "min_us"},
     "t2_star": {"min": "min_us", "min_us": "min_us"},
@@ -257,6 +525,17 @@ THRESHOLD_ALIASES: Dict[str, Dict[str, str]] = {
     },
     "cz_leakage": {"max": "max_leakage", "max_leakage": "max_leakage"},
     "cz_gate_fidelity": {"min": "min_fidelity", "min_fidelity": "min_fidelity"},
+    "bell_fidelity": {"min": "min_fidelity", "min_fidelity": "min_fidelity"},
+    "cz_fidelity": {"min": "min_fidelity", "min_fidelity": "min_fidelity"},
+    "cz_parity": {"min": "parity_min", "parity_min": "parity_min"},
+    "cz_refsub": {
+        "max": "max_pauli_error_refsub", "max_pauli_error_refsub": "max_pauli_error_refsub",
+        "target": "target_gate_fidelity", "target_gate_fidelity": "target_gate_fidelity",
+    },
+    "drag_delta": {"max": "max_abs", "max_abs": "max_abs", "min": "max_abs"},
+    "single_qubit_fidelity": {"min": "min_fidelity", "min_fidelity": "min_fidelity"},
+    "zpa_curve": {"min": "min_points", "min_points": "min_points"},
+    "t1_by_zpa": {"min": "min_points", "min_points": "min_points"},
 }
 
 # 绑定里的指标名 → lab_criteria 里的指标名（goal.success.criteria 可省，用这个推）
@@ -264,6 +543,8 @@ CRITERIA_NAME_ALIASES: Dict[str, str] = {
     "contrast": "contrast",
     "dmu_sig": "dmu_sig",
     "snr": "dmu_sig",
+    "snr_readout": "snr_readout",
+    "readout_snr": "snr_readout",
     "t1": "t1",
     "t1_us": "t1",
     "t2": "t2_star",
@@ -278,7 +559,53 @@ CRITERIA_NAME_ALIASES: Dict[str, str] = {
     "cphase": "cphase",
     "cz_leakage": "cz_leakage",
     "cz_gate_fidelity": "cz_gate_fidelity",
+    # 两比特（pair scope）：宿主 qiskit 模拟产出的名字 → lab_criteria 里的指标名
+    "bell_fidelity": "bell_fidelity",
+    "bell_parity": "cz_parity",
+    "parity_z": "cz_parity",
+    "parity_x": "cz_parity",
+    "cz_parity": "cz_parity",
+    "cz_parity_ref": "cz_parity",
+    "cz_parity_refsub": "cz_parity",
+    "cz_fidelity": "cz_fidelity",
+    "cz_fidelity_refsub": "cz_gate_fidelity",
+    "cz_gate_fidelity_avg": "cz_gate_fidelity",
+    "cz_refsub": "cz_refsub",
+    "cz_error_refsub": "cz_refsub",
+    "leakage": "cz_leakage",
+    "drag_delta": "drag_delta",
+    "alpha": "drag_delta",
+    "single_qubit_fidelity": "single_qubit_fidelity",
+    "one_qubit_fidelity": "single_qubit_fidelity",
+    "zpa_curve": "zpa_curve",
+    "zpa_points": "zpa_curve",
+    "t1_by_zpa": "t1_by_zpa",
+    "t1_zpa": "t1_by_zpa",
 }
+
+
+def metric_lookup_candidates(name: Any) -> List[str]:
+    """给定一个请求的指标名，返回在上游结果里可能对应的原始键（按优先级）。
+
+    工作流里写的是 registry 名（如 `cz_gate_fidelity`），但后端产出的可能是
+    同义的原始名（如宿主 qiskit CZ 的 `cz_gate_fidelity_avg` / `cz_fidelity_refsub`）。
+    """
+    text = str(name or "").strip()
+    if text.startswith("$"):
+        text = text[1:]
+    if "." in text:
+        text = text.split(".", 1)[1]
+    text = text.strip()
+    canonical = criteria_metric_name(text)
+    out: List[str] = []
+    for key in (text, canonical):
+        if key and key not in out:
+            out.append(key)
+    # 与 canonical 同组的其它原始名（按别名表反查）
+    for alias, target in CRITERIA_NAME_ALIASES.items():
+        if target == canonical and alias not in out:
+            out.append(alias)
+    return out
 
 
 def criteria_metric_name(ref: Any) -> str:

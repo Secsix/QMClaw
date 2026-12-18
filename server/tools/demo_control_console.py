@@ -20,6 +20,10 @@
     python tools/demo_control_console.py --reset                # 清空演练证据
     python tools/demo_control_console.py --mode script          # 不依赖后端实验是否可跑
 
+    # 双比特 CZ 全流程（单比特 6 态 ×2 比特 + CZ 5 态）
+    python tools/demo_control_console.py --scope pair --qubits q0,q1 --coupler c2
+    python tools/demo_control_console.py --scope pair --stages cz
+
 红线：本脚本只写「演练证据」与提交 QWF，不改任何配置、不碰 vendor、不开关硬件写闸门。
 """
 
@@ -151,8 +155,7 @@ workflow demo03_iqraw {
     timeout 120
     note    "演示：只重写 discriminator，不动 f10 / 幅度"
   }
-  read c3 as r3 { kind IQraw  threshold 0.4 }
-  say "contrast=${r3.contrast}（数据集 ${c3.dataset}）"
+  say "iqraw 完成：数据集 ${c3.dataset}（区分度由实验指标给出，脚本不做二次分析）"
 }
 """,
     4: """# 演示第 4 阶段：T1（相干时间的一半证据）
@@ -166,14 +169,14 @@ workflow demo04_t1 {
     qubit "__QUBIT__"
   }
   budget {
-    max_wall     10m
+    max_wall     90m
     max_writes   2
     max_datasets 2
   }
   measure as s4 {
     fn      sq.t1
     qubit   $env.qubit
-    timeout 300
+    timeout 4200
     note    "演示：T1 必须固定 zpa 才是 1D 时间扫描"
   }
   say "T1 完成：数据集 ${s4.dataset}"
@@ -214,14 +217,14 @@ workflow demo06_xeb {
     qubit "__QUBIT__"
   }
   budget {
-    max_wall     15m
+    max_wall     40m
     max_writes   2
     max_datasets 2
   }
   measure as s6 {
     fn      sq.xeb
     qubit   $env.qubit
-    timeout 600
+    timeout 1500
     note    "演示：随机化基准，得到门保真度"
   }
   say "XEB 完成：数据集 ${s6.dataset}"
@@ -264,82 +267,12 @@ def stage_qwf(stage: int, qubit: str) -> str:
 def metrics_to_evidence(metrics: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str]]:
     """把一次运行的 metrics 换算成状态机认的证据键。
 
-    返回 ``(evidence, notes)``：``notes`` 逐条记录「原值 → 证据值（口径）」，
-    演示时打印出来，评审能顺着核对，不做隐式换算。
+    真正的口径在 ``server/services/common/metric_convert.py``（微服务 ``POST /metrics/convert``
+    用的是同一份实现）—— 这里只是 import 过来，脚本与微服务不会各算一套。
     """
-    metrics = dict(metrics or {})
-    evidence: Dict[str, Any] = {}
-    notes: List[str] = []
+    from services.common.metric_convert import to_evidence
 
-    def _num(value: Any) -> Optional[float]:
-        if isinstance(value, bool) or value is None:
-            return None
-        if isinstance(value, (int, float)):
-            return float(value)
-        try:
-            return float(str(value).strip())
-        except (TypeError, ValueError):
-            return None
-
-    # contrast：优先用真正的 contrast，其次把 separation / SNR 折成 0..1 的近似
-    contrast = _num(metrics.get("contrast"))
-    if contrast is not None:
-        evidence["contrast"] = round(contrast, 6)
-        notes.append(f"contrast={contrast:g}（直接取自 metrics.contrast）")
-    else:
-        separation = _num(metrics.get("separation"))
-        snr = _num(metrics.get("SNR"))
-        if separation is not None:
-            value = separation if separation <= 1.0 else min(1.0, separation / 2.0)
-            evidence["contrast"] = round(value, 6)
-            notes.append(f"separation={separation:g} → contrast={value:.4f}（separation/2 归一化）")
-        elif snr is not None:
-            value = min(1.0, max(0.0, snr / 20.0))
-            evidence["contrast"] = round(value, 6)
-            notes.append(f"SNR={snr:g} → contrast={value:.4f}（SNR/20 归一化，仅演示口径）")
-
-    # T1 / T2：模拟后端给秒，状态机认微秒
-    t1 = _num(metrics.get("T1_us"))
-    if t1 is not None:
-        evidence["t1_us"] = round(t1, 6)
-        notes.append(f"T1_us={t1:g}（直接取自 metrics.T1_us）")
-    else:
-        t1_s = _num(metrics.get("T1"))
-        if t1_s is not None:
-            evidence["t1_us"] = round(t1_s * 1e6, 6)
-            notes.append(f"T1={t1_s:g}s → t1_us={t1_s * 1e6:.3f}（秒 ×1e6）")
-
-    t2 = _num(metrics.get("T2_us"))
-    if t2 is not None:
-        evidence["t2_star_us"] = round(t2, 6)
-        notes.append(f"T2_us={t2:g}（直接取自 metrics.T2_us）")
-    else:
-        t2_s = _num(metrics.get("T2"))
-        if t2_s is not None:
-            evidence["t2_star_us"] = round(t2_s * 1e6, 6)
-            notes.append(f"T2={t2_s:g}s → t2_star_us={t2_s * 1e6:.3f}（秒 ×1e6）")
-
-    fidelity = _num(metrics.get("xeb_gate_fidelity"))
-    if fidelity is None:
-        fidelity = _num(metrics.get("gate_fidelity"))
-        if fidelity is not None:
-            notes.append(f"gate_fidelity={fidelity:g} → xeb_gate_fidelity")
-    if fidelity is not None:
-        evidence["xeb_gate_fidelity"] = round(fidelity, 6)
-
-    # xeb_p：状态机的 characterized 需要 xeb 判据，p 与 gate_fidelity 分别取
-    xeb_p = _num(metrics.get("xeb_p"))
-    if xeb_p is None:
-        xeb_p = _num(metrics.get("p_xeb"))
-        if xeb_p is not None:
-            notes.append(f"p_xeb={xeb_p:g} → xeb_p")
-    if xeb_p is not None:
-        evidence["xeb_p"] = round(xeb_p, 6)
-
-    if "freq_locked" in metrics:
-        evidence["freq_locked"] = bool(metrics.get("freq_locked"))
-
-    return evidence, notes
+    return to_evidence(metrics)
 
 
 def decide_stage_evidence(
@@ -438,14 +371,14 @@ def state_name(response: Dict[str, Any]) -> str:
     return str(state or "unknown")
 
 
-def write_evidence(base: str, qubit: str, values: Dict[str, Any], ttl_s: float, note: str, run_id: str, timeout: float) -> Dict[str, Any]:
+def write_evidence(base: str, qubit: str, values: Dict[str, Any], ttl_s: float, note: str, run_id: str, timeout: float, source: str = "manual") -> Dict[str, Any]:
     return post_json(
         base,
         "/api/quantum/qubit/evidence",
         {
             "name": qubit,
             "entries": values,
-            "source": "manual",
+            "source": source,
             "ttl_s": ttl_s,
             "note": note,
             "run_id": run_id or None,
@@ -544,10 +477,98 @@ def run_stage(
     }
 
 
+# ── 双比特 CZ 剧本（走 quantum_service 的 /demo/scenario 端点） ─────────────
+
+
+def submit_pair_scenario(
+    base: str,
+    qubits: List[str],
+    coupler: str,
+    stages: str = "all",
+    mode: str = "run",
+    ttl_s: float = DEFAULT_TTL_S,
+    timeout: float = 30.0,
+) -> str:
+    """提交「单比特 → CZ」剧本作业，返回 job_id。"""
+    payload = {
+        "qubits": list(qubits),
+        "coupler": coupler,
+        "mode": mode,
+        "stages": stages,
+        "ttl_s": ttl_s,
+    }
+    started = post_json(base, "/api/quantum/demo/scenario", payload, timeout=timeout)
+    if not started.get("success"):
+        raise RuntimeError(f"提交 CZ 剧本失败：{started.get('error') or started}")
+    job_id = str(started.get("job_id") or "")
+    if not job_id:
+        raise RuntimeError(f"提交 CZ 剧本没有拿到 job_id：{started}")
+    return job_id
+
+
+def wait_pair_scenario(
+    base: str,
+    job_id: str,
+    timeout: float = 900.0,
+    poll: float = 3.0,
+) -> Dict[str, Any]:
+    """轮询 CZ 剧本作业到终态，返回作业对象。"""
+    deadline = time.time() + max(5.0, timeout)
+    last: Dict[str, Any] = {}
+    while time.time() < deadline:
+        payload = get_json(base, f"/api/quantum/demo/scenario/status?job_id={job_id}")
+        job = payload.get("job") or {}
+        last = job
+        status = str(job.get("status") or "").lower()
+        if status and status != "running":
+            return job
+        time.sleep(poll)
+    raise TimeoutError(f"等待 CZ 剧本 {job_id} 超时（{timeout:.0f}s），最后状态：{last.get('status')}")
+
+
+def run_pair_demo(
+    base: str,
+    qubits: List[str],
+    coupler: str,
+    stages: str = "all",
+    mode: str = "run",
+    ttl_s: float = DEFAULT_TTL_S,
+    timeout: float = 900.0,
+) -> Dict[str, Any]:
+    """跑一遍「单比特 6 态 ×2 + CZ 5 态」剧本并打印看板。"""
+    job_id = submit_pair_scenario(base, qubits, coupler, stages=stages, mode=mode, ttl_s=ttl_s)
+    print(f"[剧本] 已提交作业 {job_id}（{' + '.join(qubits)}，耦合器 {coupler}，阶段 {stages}）")
+    job = wait_pair_scenario(base, job_id, timeout=timeout)
+    for stage in job.get("stages") or []:
+        mark = {"done": "✓", "failed": "✗", "skipped": "-", "running": "…", "pending": "·"}.get(
+            str(stage.get("status") or ""), "?"
+        )
+        src = stage.get("evidence_source") or "—"
+        print(f"  {mark} {stage.get('index')}. {stage.get('title')}"
+              f"｜证据来源 {src}｜{stage.get('evidence') or ''}")
+        if stage.get("error"):
+            print(f"      ! {stage['error']}")
+    states = job.get("states") or {}
+    for name, info in (states.get("qubits") or {}).items():
+        print(f"[状态] {name} → {info.get('state') or '—'}")
+    pair = states.get("pair") or {}
+    print(f"[状态] pair({(' + '.join(qubits))}) → {pair.get('state') or '—'}")
+    failed = job.get("failed_stages") or []
+    if failed:
+        print(f"[注意] 有 {len(failed)} 个阶段失败：{failed}")
+    return job
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="测控控制台（/control）演示剧本")
     parser.add_argument("--qubit", default="q0", help="演示比特（默认 q0）")
     parser.add_argument("--stage", default="all", help="1..6 或 all（默认 all）")
+    parser.add_argument("--scope", choices=("qubit", "pair"), default="qubit",
+                        help="qubit=单比特剧本（默认）；pair=单比特→CZ 全流程剧本")
+    parser.add_argument("--qubits", default="q0,q1", help="双比特剧本的两个比特，逗号分隔（默认 q0,q1）")
+    parser.add_argument("--coupler", default="c2", help="双比特剧本的耦合器（默认 c2）")
+    parser.add_argument("--stages", choices=("all", "single", "cz"), default="all",
+                        help="双比特剧本的阶段范围：all=全流程；single=只单比特；cz=只 CZ（默认 all）")
     parser.add_argument("--mode", choices=("run", "script"), default="run",
                         help="run=优先用运行 metrics 换算（默认）；script=直接用脚本口径")
     parser.add_argument("--reset", action="store_true", help="开始前清空演练证据")
@@ -555,10 +576,49 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="单阶段等待运行的上限（秒）")
     parser.add_argument("--base", default=DEFAULT_BASE, help="网关地址（默认 http://localhost:3002）")
     parser.add_argument("--no-qwf", action="store_true", help="只写演练证据，不提交 QWF")
+    parser.add_argument("--interval", type=float, default=0.0,
+                        help="阶段之间停顿的秒数（现场演示建议 15~25；默认 0 一口气跑完）")
     parser.add_argument("--json", action="store_true", help="最后打印 JSON 摘要")
     args = parser.parse_args(argv)
 
     base = args.base.rstrip("/")
+
+    # 双比特 CZ 剧本：交给 quantum_service 的 /demo/scenario 编排（17 阶段）。
+    if args.scope == "pair":
+        pair_qubits = [q.strip() for q in str(args.qubits).split(",") if q.strip()]
+        if len(pair_qubits) != 2:
+            print(f"--qubits 需要恰好两个比特（逗号分隔），收到：{args.qubits}", file=sys.stderr)
+            return 2
+        print(f"演示比特 {' + '.join(pair_qubits)} · 耦合器 {args.coupler} · 网关 {base}"
+              f" · 模式 {args.mode} · 阶段 {args.stages}")
+        try:
+            if args.reset:
+                for name in pair_qubits:
+                    cleared = post_json(base, "/api/quantum/qubit/evidence/reset", {"name": name}, timeout=30)
+                    print(f"[重置] 已清空 {name} 的演练证据：{(cleared.get('removed') or [])}")
+            job = run_pair_demo(
+                base,
+                pair_qubits,
+                args.coupler,
+                stages=args.stages,
+                mode=args.mode,
+                ttl_s=args.ttl,
+                timeout=max(args.timeout, 900.0),
+            )
+        except RuntimeError as exc:
+            print(f"失败：{exc}", file=sys.stderr)
+            return 1
+        except TimeoutError as exc:
+            print(f"超时：{exc}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("已中断", file=sys.stderr)
+            return 130
+        if args.json:
+            print(json.dumps(job, ensure_ascii=False, indent=2))
+        print("\n打开 http://localhost:8081/control 查看：① 双比特 CZ 状态链 ② 演示进度与证据来源")
+        return 0
+
     if args.stage == "all":
         stages = [1, 2, 3, 4, 5, 6]
     else:
@@ -579,7 +639,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             cleared = post_json(base, "/api/quantum/qubit/evidence/reset", {"name": args.qubit}, timeout=30)
             print(f"[重置] 已清空 {args.qubit} 的演练证据：{(cleared.get('removed') or [])}")
         results = []
-        for stage in stages:
+        for i, stage in enumerate(stages):
             results.append(
                 run_stage(
                     base,
@@ -591,6 +651,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     submit=not args.no_qwf,
                 )
             )
+            last = results[-1]
+            print(f"[看板] {last['state_before']} → {last['state_after']}"
+                  f"｜QWF {last.get('workflow_id') or '—'}｜图像 {len(last.get('plots') or [])} 张")
+            if args.interval and i < len(stages) - 1:
+                print(f"[停顿] {args.interval:.0f} 秒后再进入下一阶段（现场可指着屏幕讲）")
+                time.sleep(args.interval)
     except RuntimeError as exc:
         print(f"失败：{exc}", file=sys.stderr)
         return 1
@@ -602,6 +668,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     for item in results:
         print(f"阶段 {item['stage']} {item['title']:<16} {item['state_before']} → {item['state_after']}"
               + (f"  [{item['run_status']}]" if item.get("run_status") else ""))
+    seen = []
+    for item in results:
+        for name in (item["state_before"], item["state_after"]):
+            if name not in seen:
+                seen.append(name)
+    for missing_state in ("freq_locked", "amp_calibrated", "state_discriminated",
+                          "coherence_measured", "characterized"):
+        if missing_state in seen:
+            continue
+        print(f"\n注：本次演示没有停在 {missing_state}。模拟后端的 iqraw / piamp 区分度普遍偏高"
+              f"（separation 折算 contrast 常 >0.7），会一步跨过相邻的浅态；"
+              f"真机上这两步是分开的，判据与边表没变。")
+        break
+
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     print("\n打开 http://localhost:8081/control 查看：① 状态转移图 A(s) 高亮 ② QWF 流程图 ③ 本次运行的实验图")

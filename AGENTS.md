@@ -11,8 +11,10 @@
 - [实验后端策略](#实验后端策略lqcs--qiskit--离线回放)
 - [记忆数据](#记忆数据不纳入版本控制)
 - [真机写闸门](#真机写闸门安全约定)
+- [测控运行与驾驭层](#测控运行与驾驭层)
 - [导师上游融合记录](#导师上游融合记录)
 - [仓库卫生约定](#仓库卫生约定)
+- [本机目录布局](#本机目录布局)
 - [约定](#约定)
 - [Compaction 压缩规则](#compaction-压缩规则自动压缩时生效)
 
@@ -130,7 +132,10 @@ agent 的长期记忆存放在 `server/config/memory/`，**整个目录都在 `.
 - **只存在于本地**：迁移机器或交付时必须**手工拷贝整个 `config/memory/` 目录**。
   漏拷会产生"索引里有记录、实体文件已丢失"的孤儿状态，`GET /memory/stats` 的 `orphanCount` 会暴露它
 - **不要放进 git**：`index.json` 每轮对话都变，且单独存在没有意义 —— 它引用的是未跟踪的实体文件，
-  clone 下来只会得到一份悬空目录
+  clone 下来会得到一个悬空目录
+- **模型能力档案（长期记忆的一部分）**：哪个模型能干什么的实证沉淀成 DSH skill
+  [`qmclaw-model-roster`](skills/qmclaw-model-roster/)。**派活选模型、评判子智能体结果前先调用它**；
+  有新实测就往里追加，不许凭印象改写已有结论。
 
 ## 真机写闸门（安全约定）
 
@@ -142,13 +147,38 @@ agent 的长期记忆存放在 `server/config/memory/`，**整个目录都在 `.
 - 执行超时后服务标记 `stuck` 并拒绝后续下发，须人工确认现场安全后再 `reset_stuck` 或重启
 - 提权步骤与故障排查见 `docs/REAL_MACHINE.md`
 
+**开发阶段例外（用户 2026-12-07 显式授权，仅此阶段有效）**：单比特标定 QWF 全链路适配开发期间，
+agent 可自行改 `allow_execute` / `allow_set_params` 做真机采集与参数验证，用于打通下游标定序列；
+每条真机执行仍必须留审计与出图证据，且**只针对约定的测试比特**（`q2ld3` 等），不得扩大到未知芯片状态。
+此授权为**临时**约定：进入运维阶段或标定收敛后即收回，恢复上面"必须由人显式执行"的默认条款；
+收回动作与生效日期记入 `.Codex/progress.md`。openspec 之外的写路径（改 live registry、越界参数）**不在授权内**。
+
+## 测控运行与驾驭层
+
+标定一个比特只有一条入口：`server/tools/measurement_loop.py` —— 每轮先问 `/qubit/state`，再问 `/qubit/route`，
+**只在 `allowed_edges` 内选动作**。G3（模板库没有可用写法）的默认行为**仍是停下由人指定** `--decide-fn`；
+唯一的例外是**人显式预授权的白名单**：`server/config/measurement_allowlist.json`（人改，agent 不改）里
+登记的 `fn` + 边，在 G3 命中且当轮仍在 `allowed_edges`/`allowed_actions` 内时才允许自动选
+（`--step --auto-allowlist`）；**白名单外、越界、G0/G4/闸门拦截一律停下交人**，白名单绝不构成越权提权。
+操作规程见 DSH skill `qmclaw-measurement-loop`，契约与退出码见 `docs/MEASUREMENT_LOOP.md`。
+
+- 任何实验都必须先落成 QWF 再提交（执行层唯一入口），不直接拼 `sq.xxx(...)` 代码
+- 证据只从本次 run 的指标来，不手写证据推状态；模拟后端的演练证据标 `source=loop`，汇报时不得说成台账实测
+- `server/config/state_machine.json`（结构）、`lab_criteria.json`（判据阈值）、写闸门三样一律由人改，agent 不改
+  （唯一例外：上面「真机写闸门」节记录的**开发阶段临时授权**，运维阶段一律恢复本条）
+- 底层测控细节只在微服务里：技能只写「怎么判断、按什么顺序、门限多少」，不写厂商库调用、数据格式、绝对路径；
+  新增能力先问「服务端点在哪」，边界与落点表见 `docs/SERVICE_BOUNDARY.md`，由 `checks/_skills_boundary_check.py` 守
+- 状态图随芯片变化：有哪些 scope（单比特 / 双比特 CZ / 脉冲质量 / 频率空间）由 `server/config/device_capabilities.json`
+  的能力标签推导，前端只画启用的那几张。判断"某张图该不该在"先查 `GET /qubit/scopes`，别在前端写死。
+  三层配置（base → chip → runtime）与换芯片改法见 `docs/STATE_GRAPH_PROFILES.md`
+
 ## 导师上游融合记录
 
 导师上游 `Secsix/QMClaw`（main `03d838d`）已合入 `feat/c-real-machine`：
 
 - 合并提交 `bf725e9`（父1 = 我方 `3d646c9`，父2 = 上游 `03d838d`），冲突 4 文件 / 6 处已按方案解掉
 - 回退点：`git reset --hard backup/pre-upstream-merge-20261008-202936`
-- 方案全文与 23 项验证清单见 `docs/UPSTREAM_MERGE_PLAN.md`、待办见 `docs/BACKLOG.md`
+- 方案全文与 23 项验证清单见 `_local/docs/UPSTREAM_MERGE_PLAN.md`、待办见 `_local/docs/BACKLOG.md`
   （**均为私有文档，不在版本库**，只在本机保留）
 
 ## 仓库卫生约定
@@ -159,9 +189,9 @@ GitHub 上只保留**精简版**：可复用的代码、对外可用/运维类�
 | 类别 | 例子 | 去向 |
 |------|------|------|
 | 对外可用文档 | `docs/OPERATIONS.md`、`docs/ARCHITECTURE.md`、`README.md` | 入库 |
-| 私有设计文档 | `docs/*DESIGN*.md`、`docs/*PLAN*.md`、`docs/TODO_*.md`、`docs/BACKLOG.md` | 只留本地（`.gitignore` 已登记） |
+| 私有设计文档 | `_local/docs/*DESIGN*.md`、`_local/docs/*PLAN*.md`、`_local/docs/TODO_*.md`、`_local/docs/BACKLOG.md` | 只留本地（`.gitignore` 已登记） |
 | 本机配置 | `server/config/*.local.json`、`server/config/device_profile.json`、`server/config/memory/` | 只留本地 |
-| 过程产物 | `_checks/`、`*.log`、`experiments/reports/`、真机实测数据 | 只留本地 |
+| 过程产物 | `_local/artifacts/`（自检归档等）、`*.log`、`experiments/reports/`、真机实测数据 | 只留本地 |
 | 临时脚本 | 根级 `_tmp_*.py` / `_c*_edit*.py` 之类批量编辑脚本 | 用完即删，不入库 |
 
 **红线**：
@@ -177,6 +207,26 @@ GitHub 上只保留**精简版**：可复用的代码、对外可用/运维类�
 4. **出库用 `git rm --cached`**：先 `git rm --cached <path>` 再登记 `.gitignore` 规则，
    磁盘文件保留；确实需要入库时用 `git add -f` 显式覆盖。
 
+## 本机目录布局
+
+仓库根既是代码仓根，也是本机运行时根；本机专属内容统一收进 `_local/`（整个目录不入库）。
+
+| 目录 | 内容 | 入库 |
+|------|------|------|
+| `_local/docs/` | 私有设计文档、计划、评审记录 | 否 |
+| `_local/scripts/` | 一次性脚本与排查工具 | 否 |
+| `_local/legacy/` | 历史目录（仅本机保留） | 否 |
+| `_local/artifacts/` | 过程产物（自检归档、`be2_work/`、`qwf_out/` 等） | 否 |
+| `_local/startup/` | 本机启动/部署脚本（`start-qmclaw.*`、`deploy-local.*`、`启动命令.txt`） | 否 |
+
+**留在仓库根、不许移动**的运行时目录：`state.db`（+ `-shm`/`-wal`）、
+`sessions/`、`memories/`、`models/`、`logs/`、`images/`、`hooks/`、`cron/`、
+`config/`、`pairing/`、`audio_cache/`、`image_cache/`、`cache/`、`.memsearch/`、`.dsh-orders/`、
+`__pycache__/`、`.pytest_cache/`、`.tmp_state_pptx/`、`SOUL.md`、`auth.lock`
+（Hermes 的 `HERMES_HOME` = 仓库根，移走会坏 agent）。
+
+启动脚本按 `$PSScriptRoot` 反推仓库根（`<root>/_local/startup/` 上溯两级），不写死绝对路径。
+
 ## 约定
 
 1. **开发任务用 sub-session 隔离**：不污染主 session 的日常对话
@@ -188,6 +238,7 @@ GitHub 上只保留**精简版**：可复用的代码、对外可用/运维类�
 6. 当一个同样的问题反复出现两次以上，就不要采用直接的思路去解决了，而是增加一些debug信息来辅助解决。
 7. 当需求涉及较多修改时，先制定计划，由用户确认后才能执行。
 8. 计划模式下，或者用户明确让制定计划的时候，需要多向用户提问，详细了解需求。
+8a. **用户用语音输入指令**（语音识别天然有错字/漏字/歧义）：每次收到语音-derived 指令后，必须先用自己的话**复述问题、目标与边界**，等用户确认无误后才实施；不确定的地方主动问。
 9. 当前系统有后端打印日志的过滤器，只有满足特定声明逻辑的日志才能被打印到后端的终端窗口里。所以当你要增加后端日志的时候，需要检查一下后端日志过滤器(server/src/index.ts)。
 10. Python 解释器：用 `py -3.12`（Windows）或 `python3`（Linux/macOS）；**不要把个人机器的解释器绝对路径写进文档或代码**
 11. **按节奏提交，不是每改一个文件就提交**：累计到一定量或碰上重要节点时 `git commit`。
@@ -205,10 +256,21 @@ GitHub 上只保留**精简版**：可复用的代码、对外可用/运维类�
     - 只提交本次改动涉及的文件，不要 `git add -A` 把无关的构建产物（如 `tsconfig.tsbuildinfo`）一起带上
 12. **git push 只能由人操作**：任何 `git push`（含 `--force`、子模块 push、tag push）一律不执行，只做本地 commit。
     - 需要推送时，把要推的分支与提交范围告诉用户，由用户自己执行。
+13. **主代理只对接需求，探索与执行全部派子智能体**：主代理只做四件事 —— 复述并确认需求、向用户提问澄清、规划与分派、审核并汇报结果；不亲自做文件编辑或具体执行；**需要派子智能体时，一律用 AgentTeams 插件建团队分配任务**（`agent_teams_create` / `agent_teams_create_task` / `agent_teams_reassign_task` 等），便于统一管理与审计，不零散调用 subagent；子智能体模型按下一条 bullet 的三级降级顺序选，**不使用 premium 模型**。
+    - **探索也算执行**：读文件 / PDF / HTML、grep/search 仓库、列目录、跑探测命令、数字节 / 量哈希、看 git 状态，一律派子智能体；主代理只看子智能体的结论。
+    - **唯一例外：最小必要的单条确认**：当且仅当「不确认这一条就写不准任务描述」时，主代理可跑**单条**最小命令（例如确认某路径是否存在），不得连续多条，不得展开成探索。
+    - **审核只基于汇报**：主代理只看子智能体回报的结论与数字；对可疑处**另派一个独立验收子智能体交叉复核**，不亲自看 diff、不亲自跑 tsc 与仓库自检。
+    - 与第 4 / 7 / 8 条的关系：那几条要求「需求问清、大改先出计划」，与本条不冲突 —— **问清与计划同样不靠主代理亲自探索**，拿不准就派子智能体查清再提问；第 2 条是设计原则，与本条的执行分工是两个维度。
+    - **选模型先查能力档案**：派活定模型、子智能体交回结果后判断偏差，先调用 DSH skill
+      `qmclaw-model-roster`（`skills/qmclaw-model-roster/`）；有新实测就往档案里追加，不凭印象改写。
+    - **子智能体模型选择（2026-12-10 约定，硬顺序，不许自行调换）**：① `minimax-cn` / `MiniMax-M2.7` 首选 → ② MiniMax 配额用尽（429 / 套餐上限）时换 `deepseek-zidonghuasuo` / `deepseek-ai/DeepSeek-V4.1-Flash` → ③ 上面两者都不可用时换 `local` provider 里的模型；**子智能体不使用 premium 模型**。
+    - **踩过的坑（当时实测，不是永久结论，每会话用 `list_subagent_models` 重新确认）**：`team_set_member_route` 曾报 `agentTeams.membership is not a function`；deepseek 曾 429、minimax 曾触套餐上限；`local` 曾未授权且本地小模型上下文不足（`list_subagent_models` 对它返回 no advertised models；`team_route_options` 只回显配置里写着的名字、不回显后端实际情况，判断可用性一律以 `list_subagent_models` 为准）。
+    - **降级必须汇报**：凡因配额 / 不可用而降级换模型，须在汇报里写明用了哪一级、为什么降级。
+14. **对话中不使用内部引用编号**：不用 §5-2、P3.5 这类交接文档/规划文档的内部小节号与用户交流，改用通俗说法（例如“指标变坏自动回退”“上游副作用自愈”），因为用户短时间内对不上号。
 
 # Compaction 压缩规则（自动压缩时生效）
 ## 摘要必须保留内容
-1. 项目架构：QMC Pro / QMC Claw微服务分层定义、各个微服务调用关系（Agent、Workflow、Quantum、Analysis、Image、QubitClient）
+1. 项目架构：QMClaw微服务分层定义、各个微服务调用关系（Agent、Workflow、Quantum、Analysis、Image、QubitClient）
 2. 关键技术决策：自动驾驶类比的规则引擎+大模型混合方案
 3. 未完成任务清单、当前开发阶段
 4. 核心代码接口定义、重要实验测控逻辑

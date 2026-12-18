@@ -1,6 +1,6 @@
 """services/common/capabilities.py — 能力探测（静态 AST，不 import 硬件栈）
 
-为什么需要它（docs/ARCHITECTURE_ROADMAP.md §2.2 / §3 问题⑤）：
+为什么需要它（_local/docs/ARCHITECTURE_ROADMAP.md §2.2 / §3 问题⑤）：
 能力基线（"这台机器上哪些实验函数真的能调"）不能只写死在一台机器上 ——
 2026-11-19 就因为基线过期，把 4 个**真实存在**的函数（spectroscopy_iq /
 time_rabi / iqcenter / impa_gain）误判成"运行时不存在"。
@@ -70,7 +70,8 @@ KNOWN_MISSING: List[str] = ["pidf21"]
 # 两个比特 + 一个耦合器（DCZTuner.__init__: qubits[:2] 是比特，qubits[2] 是 coupler）。
 #
 # 登记在这里，是为了让"真机到底能不能做双比特"这个问题有一个**能查的地方**；
-# 但**当前 DSL/后端链调不到它**（后端拼的是 `sq.xxx(...)` 模块级函数），
+# **DSL 侧已能表达双比特动作**（词表项 cz.dcz，coupler 独立字段），
+# 但词表只覆盖 cz.dcz 一个入口，厂商其余类方法靠 probe 参数分阶段代替；
 # 缺口与对策见 config/experiment_configs.json 的 `vendor_capabilities.two_qubit`。
 TWO_QUBIT_VENDOR: Dict[str, Dict[str, Any]] = {
     "lqms.measure.tuners.cz_nodes": {
@@ -90,9 +91,10 @@ TWO_QUBIT_VENDOR: Dict[str, Dict[str, Any]] = {
             "Swap11to20SQphase", "CZEcho", "CZXeb", "Interaction", "CriticalZpaC",
         ],
         "batch": ["MultiDCZTuner", "SMTRunner"],
-        "dsl_support": False,
-        "note": "后端链目前只会拼 sq.xxx(...) 模块级函数，"
-                "调不到类方法；且 DSL 的 qubits 列表描述不了耦合器。",
+        "dsl_support": True,
+        "note": "DSL 侧已能表达双比特动作（词表项 cz.dcz 带 coupler 字段）；"
+                "厂商 DCZTuner 的类方法本身仍无一一对应的词表项，"
+                "执行层走 cz.dcz + probe 参数分阶段代替。",
     },
 }
 

@@ -2,21 +2,6 @@
 
 import { useState, useEffect } from "react";
 
-type ExpType =
-  | "spectroscopy"
-  | "s21"
-  | "iqraw"
-  | "t1"
-  | "xeb"
-  | "ramsey"
-  | "piamp"
-  | "s21_dis"
-  | "allxy"
-  | "single_shot"
-  | "pulsed_spec"
-  | "swap"
-  | "drag_calibrate";
-
 type CommandType = "command" | "plot" | "analyze";
 
 interface CollapsibleCommandProps {

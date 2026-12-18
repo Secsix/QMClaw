@@ -17,6 +17,8 @@ import asyncio
 import logging
 import threading
 import traceback
+import urllib.request
+import urllib.error
 from typing import Dict, Any, List, Optional, Callable
 from datetime import datetime
 from io import StringIO
@@ -59,8 +61,64 @@ if not os.path.exists(vendor_test):
         print(f"[Hermes] WARNING: Could not find QMCLAW_ROOT, using file-based: {_QMCLAW_ROOT}", file=sys.stderr, flush=True)
 
 CONFIG_DIR = os.environ.get("QMCLAW_CONFIG_DIR", os.path.join(_SERVER_DIR, "config"))
-BACKEND_DIR = os.environ.get("BACKEND_DIR", os.path.join(os.path.dirname(os.path.dirname(_SERVER_DIR)), "measure_scripts", "measure_scripts", "sq_workflow"))
-MEASURE_SCRIPTS = os.environ.get("MEASURE_SCRIPTS", os.path.join(os.path.dirname(os.path.dirname(_SERVER_DIR)), "measure_scripts", "measure_scripts"))
+# 实验室工作流包位置：优先 <root>/measure_scripts，其次本机归档 <root>/_local/legacy/measure_scripts
+_MEASURE_CANDIDATES = [
+    os.path.join(_QMCLAW_ROOT, "measure_scripts", "measure_scripts"),
+    os.path.join(_QMCLAW_ROOT, "_local", "legacy", "measure_scripts", "measure_scripts"),
+]
+MEASURE_SCRIPTS = os.environ.get("MEASURE_SCRIPTS") or next(
+    (p for p in _MEASURE_CANDIDATES if os.path.isdir(p)), _MEASURE_CANDIDATES[0]
+)
+BACKEND_DIR = os.environ.get("BACKEND_DIR") or os.path.join(MEASURE_SCRIPTS, "sq_workflow")
+
+# 写参数统一走留痕端点（六闸），不再由 agent 侧直调厂商 sq.* 写函数。
+QUANTUM_BASE_URL = os.environ.get("QMCLAW_QUANTUM_URL", "http://127.0.0.1:3003").rstrip("/")
+REGISTRY_WRITE_URL = QUANTUM_BASE_URL + "/qubit/registry/write"
+
+# sq.* 只读函数：允许本地直调。判断按**完整函数名**匹配，避免把 set_params 之类
+# 带 "get" 子串的写函数误判成只读（如 register_set_params、lqcs_get_and_set）。
+_READ_ONLY_SQ_PREFIXES = (
+    "sq.get_",
+    "sq.read_",
+    "sq.query_",
+    "sq.list_",
+    "sq.status",
+    "sq.measure",
+    "sq.getqubits",
+)
+_READ_ONLY_SQ_NAMES = frozenset({
+    "sq.qubits",  # sq.qubits(cxn) 返回可用比特列表
+})
+
+
+def _is_read_only_sq_function(full_name: str) -> bool:
+    """返回 True 仅当该函数确认为只读（无写参数副作用）。"""
+    name = full_name.lower()
+    return name in _READ_ONLY_SQ_NAMES or name.startswith(_READ_ONLY_SQ_PREFIXES)
+
+
+def _post_json(url: str, payload: Dict[str, Any], timeout: float = 30.0) -> Dict[str, Any]:
+    """Minimal JSON POST client (stdlib only) for the留痕 registry write endpoint."""
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        try:
+            return json.loads(body) if body else {"error": f"HTTP {e.code}"}
+        except json.JSONDecodeError:
+            return {"error": f"HTTP {e.code}: {body[:500]}"}
+    except Exception as e:  # network / timeout
+        return {"error": f"registry write endpoint unreachable: {e}"}
+    try:
+        return json.loads(body) if body else {}
+    except json.JSONDecodeError as e:
+        return {"error": f"invalid JSON from registry write endpoint: {e}"}
+
 
 sys.path.insert(0, _SERVER_DIR)
 sys.path.insert(0, MEASURE_SCRIPTS)
@@ -397,11 +455,41 @@ class QMClawToolWrapper:
             return False
 
     def execute_sq_function(self, fn_name: str, qubit_name: str, **params) -> Dict[str, Any]:
-        """Execute a sq.* quantum control function."""
+        """Execute a sq.* function with a compliance split.
+
+        只读函数（get_*/read_*/measure* 等）保留本地直调；**任何写参数函数禁止
+        直调厂商 sq.**，统一改走 POST :3003/qubit/registry/write（六闸 + 审计）。
+        写路径返回端点原始结果（applied/rejected/changes），由调用方/上层解释。
+        """
         if not self._sq:
             return {"error": "QMClaw backend not initialized"}
 
-        # Get qubit object
+        full_fn_name = fn_name if fn_name.startswith("sq.") else f"sq.{fn_name}"
+
+        # ── 写参数路径：一律走留痕端点，杜绝 agent 侧直调厂商函数 ──
+        if not _is_read_only_sq_function(full_fn_name):
+            write_params: Dict[str, Any] = {
+                k: v for k, v in params.items()
+                if not k.startswith("_") and k not in ("confirm", "dry_run", "actor")
+            }
+            payload: Dict[str, Any] = {
+                "name": qubit_name,
+                "params": write_params,
+                "confirm": bool(params.get("confirm", True)),  # 默认显式确认，避免静默失败
+                "actor": str(params.get("actor") or "hermes-agent"),
+            }
+            if "dry_run" in params:
+                payload["dry_run"] = bool(params["dry_run"])
+            logger.info(
+                "Hermes write via six-gate registry/write: fn=%s qubit=%s keys=%s",
+                full_fn_name, qubit_name, sorted(write_params),
+            )
+            response = _post_json(REGISTRY_WRITE_URL, payload)
+            response["route"] = "registry_write"
+            response["fn"] = full_fn_name
+            return response
+
+        # ── 只读路径：保留原有本地直调（无写参数副作用）──
         qubit_obj = None
         if qubit_name in self._all_qubits:
             qubit_obj = self._all_qubits[qubit_name]
@@ -411,36 +499,24 @@ class QMClawToolWrapper:
         if qubit_obj is None:
             return {"error": f"Qubit not found: {qubit_name}"}
 
-        # Build function call
-        full_fn_name = fn_name if fn_name.startswith("sq.") else f"sq.{fn_name}"
-
         try:
-            # Get the function
             fn = self._sq
-            for part in full_fn_name.split("."):
+            # full_fn_name 形如 "sq.get_foo"：首段 "sq" 指向模块自身，跳过。
+            for part in full_fn_name.split(".")[1:]:
                 fn = getattr(fn, part)
 
-            # Execute
             stdout_buf = StringIO()
             stderr_buf = StringIO()
             old_out, old_err = sys.stdout, sys.stderr
-
-            exec_globals = {
-                "__builtins__": __builtins__,
-                "sys": sys,
-                "sq": self._sq,
-                "_s": self._s,
-                "_current_qubit": qubit_obj,
-            }
-
             sys.stdout = stdout_buf
             sys.stderr = stderr_buf
-            result = fn(qubit_obj, **params)
-            sys.stdout = old_out
-            sys.stderr = old_err
+            try:
+                result = fn(qubit_obj, **params)
+            finally:
+                sys.stdout = old_out
+                sys.stderr = old_err
 
-            stdout = stdout_buf.getvalue()
-            return {"result": result, "stdout": stdout}
+            return {"result": result, "stdout": stdout_buf.getvalue(), "route": "local_read"}
         except Exception as e:
             return {"error": str(e), "traceback": traceback.format_exc()}
 

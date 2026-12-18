@@ -52,7 +52,10 @@ export function normalizePlotUrl(path: string | undefined | null): string | null
 // `GET /api/quantum/jobs/{job_id}` 取。完成态的 result 里已带
 // `dataset_ids / dataset_source / trace_id / execute_mode`。
 const QUANTUM_JOB_TERMINAL = new Set([
-  "success", "completed", "error", "failed", "timeout", "cancelled", "rejected",
+  // "abandoned" 是 /jobs/:id/abandon 打上的终态：queued 会被 worker 跳过，
+  // running 只打标 + stuck。必须列进终态，否则 waitForQuantumJob 会一直
+  // 轮询到超时，用户点了「停止当前实验」却像没反应。
+  "success", "completed", "error", "failed", "timeout", "cancelled", "rejected", "abandoned",
 ]);
 
 export interface QuantumJobState {
@@ -162,7 +165,103 @@ export function flattenQuantumJob(
   };
 }
 
-/** 取消排队中的作业（尽力而为，失败不抛） */export async function abandonQuantumJob(jobId: string, reason = "user_abandon"): Promise<boolean> {
+/**
+ * 一次实验执行的结构化结果（experiment 页一键链路用）。
+ *
+ * 关键字段：
+ *  - success：运行阶段是否成功（success/completed）
+ *  - dataset_ids：本次产出的 dataset 编号。后端 `execute` 用
+ *    `_probe_dataset_numbers()` 差集 ∪ stdout 解析得到，异步 job 完成态的
+ *    `result.dataset_ids` 已由 `_finalize_async_job` 回填；这里再补一层
+ *    stdout 解析兜底，保证即使老后端没带字段也能拿到编号。
+ *  - plotPath：后端若直接给图路径则带上（一键链路优先走 vendor/fitdata，
+ *    不依赖这个字段）。
+ */
+export interface ExperimentRunResult {
+  success: boolean;
+  dataset_ids: number[];
+  plotPath?: string;
+  task_id: string;
+  job_id: string;
+  status: string;
+  stdout: string;
+  stderr: string;
+  error: string;
+  result?: unknown;
+  run_id?: string;
+  trace_id?: string;
+  dataset_source?: string;
+  execute_mode?: string;
+}
+
+/** 把 execute 回包 / job 终态摊平成 ExperimentRunResult。 */
+export function experimentResultFrom(
+  raw: Record<string, unknown>,
+  fallbackJobId = "",
+): ExperimentRunResult {
+  const inner = (raw.result ?? {}) as Record<string, unknown>;
+  const pick = <T,>(...values: T[]): T | undefined =>
+    values.find((v) => v !== undefined && v !== null) as T | undefined;
+
+  const status = String(pick(inner.status, raw.status, "unknown") ?? "unknown");
+  const stdout = String(pick(inner.stdout, raw.stdout, "") ?? "");
+
+  // dataset_ids 可能落在三处：提交回包顶层、终态 result 顶层、result.result 里。
+  // 关键：空数组 [] 不算有效值——早期这里用 pick(raw, inner)，一旦 raw 顶层是
+  // []（例如 flattenQuantumJob 的默认值被二次摊平），就会遮蔽 inner 里真正带
+  // 编号的数组，于是"实验明明产出 dataset 却被判未产出、跳过绘图"。
+  const collectIds = (v: unknown, out: number[]): void => {
+    if (!Array.isArray(v)) return;
+    for (const item of v) {
+      const n = Number(item);
+      if (Number.isFinite(n) && n > 0 && !out.includes(n)) out.push(n);
+    }
+  };
+  const datasetIds: number[] = [];
+  collectIds(raw.dataset_ids, datasetIds);
+  collectIds(inner.dataset_ids, datasetIds);
+  const nested = inner.result as Record<string, unknown> | undefined;
+  if (nested && typeof nested === "object") collectIds(nested.dataset_ids, datasetIds);
+  if (datasetIds.length === 0) {
+    // 老后端 / 同步路径兜底：厂商 stdout 会打印 "Current Dataset: 00052 - q2ld3: IQraw"，
+    // 也可能打印 "dataset: 536" / "Dataset 00012"。放宽到与后端 dataset_ids.py
+    // 一致的口径，别只认 "Current Dataset"。
+    // 用 while + exec 避免依赖 --downlevelIteration（本项目 tsconfig target 较低）。
+    const re = /(?:current\s+)?dataset\s*[:#]?\s*(\d{1,8})/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(stdout)) !== null) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0 && !datasetIds.includes(n)) datasetIds.push(n);
+    }
+  }
+
+  const plotPathRaw = pick(
+    inner.plotPath as string | undefined,
+    raw.plotPath as string | undefined,
+    inner.plot_path as string | undefined,
+    raw.plot_path as string | undefined,
+  );
+
+  return {
+    success: status === "success" || status === "completed",
+    dataset_ids: datasetIds,
+    plotPath: typeof plotPathRaw === "string" ? plotPathRaw : undefined,
+    task_id: String(pick(raw.task_id, fallbackJobId, raw.job_id, "") ?? ""),
+    job_id: String(pick(raw.job_id, fallbackJobId, raw.task_id, "") ?? ""),
+    status,
+    stdout,
+    stderr: String(pick(inner.stderr, raw.stderr, "") ?? ""),
+    error: String(pick(inner.error, raw.error, "") ?? ""),
+    result: pick(inner.result, inner, raw.result),
+    run_id: pick(raw.run_id as string | undefined, inner.run_id as string | undefined),
+    trace_id: pick(raw.trace_id as string | undefined, inner.trace_id as string | undefined),
+    dataset_source: pick(raw.dataset_source as string | undefined, inner.dataset_source as string | undefined),
+    execute_mode: String(pick(inner.execute_mode, raw.execute_mode, "sync") ?? "sync"),
+  };
+}
+
+/** 取消排队中的作业（尽力而为，失败不抛） */
+export async function abandonQuantumJob(jobId: string, reason = "user_abandon"): Promise<boolean> {
   try {
     const res = await fetch(`${API_BASE}/api/quantum/jobs/${encodeURIComponent(jobId)}/abandon`, {
       method: "POST",
@@ -172,6 +271,87 @@ export function flattenQuantumJob(
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+// ── 逐点实时出图 / 停止作业（能力声明式）──────────────────────────────────────
+// 后端契约：GET /api/quantum/jobs/:id?since=<ts> →
+//   { ok, points: [{seq, t, label, value}], done, supported }
+// supported=false 表示该实验没有打点能力，前端显示「完成后一次性出图」；
+// 绝不伪造数据点。停止优先 POST /jobs/:id/stop，失败回退 /abandon。
+export interface QuantumJobPoint {
+  seq: number;
+  t: number;
+  label: string;
+  value: number;
+}
+
+export interface QuantumJobPoints {
+  ok: boolean;
+  points: QuantumJobPoint[];
+  done: boolean;
+  supported: boolean;
+}
+
+/**
+ * 自 `since` 之后新产出的实验点。`since` 传 ISO 时间戳或毫秒数均可；
+ * 首次拉取传 null / undefined 拿全量。transport 失败静默返回空，
+ * 由调用方决定重试（避免轮询期间刷错误日志）。
+ */
+export async function getQuantumJobPoints(
+  jobId: string,
+  since?: string | number | null,
+): Promise<QuantumJobPoints | null> {
+  try {
+    const params = new URLSearchParams();
+    if (since !== undefined && since !== null && since !== "") {
+      params.set("since", String(since));
+    }
+    const qs = params.toString();
+    const res = await fetch(
+      `${API_BASE}/api/quantum/jobs/${encodeURIComponent(jobId)}${qs ? `?${qs}` : ""}`,
+    );
+    if (!res.ok) return null;
+    const raw = (await res.json()) as Partial<QuantumJobPoints>;
+    if (!raw || typeof raw !== "object") return null;
+    const points = Array.isArray(raw.points)
+      ? raw.points
+          .filter((p): p is QuantumJobPoint =>
+            !!p &&
+            Number.isFinite(Number((p as QuantumJobPoint).seq)) &&
+            Number.isFinite(Number((p as QuantumJobPoint).value)),
+          )
+          .map((p) => ({
+            seq: Number(p.seq),
+            t: Number(p.t),
+            label: String(p.label ?? ""),
+            value: Number(p.value),
+          }))
+      : [];
+    return {
+      ok: raw.ok !== false,
+      points,
+      done: raw.done === true,
+      supported: raw.supported === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 停止正在运行的作业；返回 {ok, message?}，网络失败返回 ok:false。 */
+export async function stopQuantumJob(
+  jobId: string,
+): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/quantum/jobs/${encodeURIComponent(jobId)}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    const raw = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+    return { ok: res.ok && raw.ok !== false, message: raw.message };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -225,23 +405,118 @@ export interface WorkflowStatus {
   context: Record<string, string>;
 }
 
+/**
+ * 工作流运行记录的节点条目。
+ *
+ * 形状真源：`server/services/workflow_service/server.py` 的 `_save_run`
+ * （落盘结构）与 `_run_summary`（列表摘要）。注意节点类型字段叫
+ * `nodeType`（不是 `type`），时间字段是 ISO 字符串。
+ */
+export interface WorkflowRunNode {
+  nodeId: string;
+  nodeType?: string;
+  status: string;
+  startedAt?: string;
+  completedAt?: string;
+  duration?: number;
+  metrics?: Record<string, number>;
+  input?: { config?: Record<string, unknown>; resolvedContext?: Record<string, unknown> };
+  output?: {
+    stdout?: string;
+    stderr?: string;
+    error?: string;
+    metrics?: Record<string, number>;
+    plotPath?: string;
+  };
+}
+
+/**
+ * 工作流运行记录（后端 workflow_service `/runs` 的落盘结构）。
+ *
+ * 形状真源同上。时间字段是 ISO 字符串（不是 epoch ms），
+ * 节点结果在 `nodes[]` 数组里，`context` 是 nodeId → 节点结果 map。
+ */
 export interface WorkflowRun {
   id: string;
   workflowId: string;
   workflowName: string;
-  status: "completed" | "failed";
-  startedAt: number;
-  completedAt: number;
-  context: Record<string, string>;
-  nodeResults: Record<string, unknown>;
+  status: string;
+  startedAt?: string;
+  completedAt?: string;
+  failedAt?: string;
+  totalDuration?: number;
+  context?: Record<string, unknown>;
+  nodes?: WorkflowRunNode[];
+  /** 早期记录把节点结果摊平成一个 map；新记录没有这个字段。 */
+  nodeResults?: Record<string, unknown>;
+  error?: string;
 }
 
-export interface WorkflowRunNode {
-  nodeId: string;
-  type: string;
-  status: string;
-  duration?: number;
-  metrics?: Record<string, number>;
+/**
+ * `GET /api/workflow-runs` 的响应体。
+ *
+ * 后端返回的是**分页包装对象** `{ runs: [...], count: N }`（见
+ * `server/services/workflow_service/server.py` 的 `_handle_list_runs`），
+ * 不是裸数组——调用方直接 `.map` 会抛 `runs.map is not a function`。
+ */
+export interface WorkflowRunListResponse {
+  runs: WorkflowRun[];
+  count: number;
+  error?: string;
+}
+
+/**
+ * 从「形状不对」的响应体里挖出一句人类可读的说明（detail / message / ...），
+ * 挖不到就退回列出顶层字段名。用于把「后端返回了别的东西」这件事说出来，
+ * 而不是静默变成空列表。
+ */
+function describeUnexpectedShape(rec: Record<string, unknown>): string {
+  for (const key of ["detail", "message", "reason", "title", "statusText", "error"]) {
+    const value = rec[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+  }
+  const keys = Object.keys(rec);
+  return keys.length ? `unexpected keys: ${keys.slice(0, 5).join(", ")}` : "";
+}
+
+/**
+ * 把 `/api/workflow-runs` 的响应体归一化成 `{runs, count, error}`。
+ *
+ * 兼容三种形状：
+ * - `{runs: [...], count: N}` —— 后端当前形状（真源）；
+ * - 裸数组 —— 老接口/直连 workflow_service 时的形状；
+ * - 其它（错误对象、null、非 JSON）—— 归一化为空列表 + 可诊断的 error 文本。
+ *
+ * 放在归一化层而不是组件里 `?? []`：错误响应被当成空数组会把「后端挂了」
+ * 伪装成「还没有运行记录」，诊断信息会被吞掉。
+ */
+export function normalizeWorkflowRunList(body: unknown): WorkflowRunListResponse {
+  if (Array.isArray(body)) {
+    return { runs: body as WorkflowRun[], count: body.length };
+  }
+  if (body && typeof body === "object") {
+    const rec = body as Record<string, unknown>;
+    const runs = Array.isArray(rec.runs) ? (rec.runs as WorkflowRun[]) : [];
+    const count = typeof rec.count === "number" ? rec.count : runs.length;
+    const error = typeof rec.error === "string" && rec.error ? rec.error : undefined;
+    if (error) return { runs, count, error };
+    // 有 runs 数组 → 正常形状（空列表也只是「还没有运行记录」，不是错误）。
+    if (Array.isArray(rec.runs)) return { runs, count };
+    // 既没有 runs 数组也没有 error 字段 → 形状不对，必须显式说出来，
+    // 否则前端会把它显示成「暂无运行记录」，把故障静默吞掉。
+    const detail = describeUnexpectedShape(rec);
+    return {
+      runs,
+      count,
+      error: `Unexpected response shape from /api/workflow-runs${detail ? `: ${detail}` : ""}`,
+    };
+  }
+  return {
+    runs: [],
+    count: 0,
+    error: "Unexpected response shape from /api/workflow-runs",
+  };
 }
 
 export interface TreeNode {
@@ -281,6 +556,244 @@ export interface LaneSnapshot {
   gated_types: string[];
   quantum?: string;
 }
+
+// ── 芯片视图（只读聚合）契约 ──────────────────────────────────────────────────
+// 与 server/services/quantum_service/chip_registry.py 的输出字段逐字对齐；
+// 判级阈值由后端 evaluate_contrast 给出，前端只显示不重算。
+
+export type ChipQubit = {
+  name: string;
+  family?: string;
+  col: number;
+  row: number;
+};
+
+export type ChipEdge = { a: string; b: string; derived?: boolean };
+
+export type ChipInfo = {
+  family: string;
+  label: string;
+  cols: number;
+  rows: number;
+  qubits: ChipQubit[];
+  edges: ChipEdge[];
+};
+
+export type ChipTopologyResponse = {
+  ok: boolean;
+  chips: ChipInfo[];
+  source?: string | null;
+  warnings?: string[];
+  reason?: string | null;
+};
+
+export type ChipCurrentQubit = {
+  name: string;
+  contrast: number | null;
+  verdict: string | null;
+  at: string | null;
+  source?: string | null;
+  samples?: number;
+  /** 读出 SNR 实测值（sep/sigma），单列判据，不参与 contrast 判级。 */
+  snr?: number | null;
+  /** 读出 SNR 判级（后端 evaluate_snr_readout 给出）；前端不重算阈值。 */
+  snr_verdict?: string | null;
+  /** 最近一次实测的性质指标（snr / separation / sigma / p1_i / p1_x / shots）。 */
+  properties?: Record<string, number>;
+  /** 最近一次实测的其它数值指标（T1_us / T2_us / xeb_p …），只展示不判级。 */
+  other?: Record<string, number>;
+};
+
+export type ChipHistoryQubit = {
+  name: string;
+  latest_contrast: number | null;
+  verdict: string | null;
+  last_at: string | null;
+  source?: string | null;
+  samples?: number;
+  /** 读出 SNR 实测值（sep/sigma），单列判据，不参与 contrast 判级。 */
+  snr?: number | null;
+  /** 读出 SNR 判级（后端 evaluate_snr_readout 给出）；前端不重算阈值。 */
+  snr_verdict?: string | null;
+  /** 最近一次实测的性质指标（历史比特点开时用；取不到时后端不下发）。 */
+  properties?: Record<string, number>;
+  /** 最近一次实测的其它数值指标（历史比特点开时用；取不到时后端不下发）。 */
+  other?: Record<string, number>;
+};
+
+export type ChipWindow = {
+  preset?: string;
+  since: string;
+  until: string;
+  since_epoch?: number;
+  until_epoch?: number;
+};
+
+export type ChipStateResponse = {
+  ok: boolean;
+  window?: ChipWindow;
+  current?: { qubits: ChipCurrentQubit[] };
+  history?: { qubits: ChipHistoryQubit[] };
+  /** 批次外历史（不含本轮批次样本），供「○历史」分层。 */
+  history_outside?: { qubits: ChipHistoryQubit[] };
+  total_tested?: number;
+  untested_families?: string[];
+  warnings?: string[];
+  reason?: string | null;
+  /** 可选：后端若回带 evaluate_contrast 的阈值则展示；没有就只标明来源，不写死数值。 */
+  criteria?: ChipCriteria | null;
+  /** 选中的标定批次（「本轮」= startedAt 最大的批次）。 */
+  batch?: ChipBatch | null;
+  /** 批次内每个比特的最新实测值。 */
+  batch_qubits?: ChipBatchQubit[];
+  /** 全部批次（按 startedAt 升序）。 */
+  batches?: ChipBatch[];
+  /** 本轮实测到的比特数。 */
+  batch_measured_count?: number;
+  /** 有记录但没有 contrast 的比特（「无数据」≠「未测到」）。 */
+  no_data?: ChipNoDataQubit[];
+};
+
+export type ChipStateWindow = "today" | "24h" | "7d";
+
+/**
+ * 标定批次（B′）：批次由 server/data/workflow-runs/*.json 实时派生，不落盘。
+ * 分组键 = (workflowName, session, startedAt 邻近 ≤30min)，batch_id 取批次内最早
+ * run 的 workflowId；「本轮」= startedAt 最大的批次。
+ */
+export type ChipBatch = {
+  batch_id: string;
+  workflow_name?: string;
+  session?: string;
+  started_at?: number;
+  started_at_iso?: string;
+  ended_at?: number;
+  ended_at_iso?: string;
+  run_count?: number;
+  qubits?: string[];
+  measured_qubits?: string[];
+  source?: string;
+};
+
+/** 批次内单比特实测值（判级由后端 evaluate_contrast 给出，前端不重算）。 */
+export type ChipBatchQubit = {
+  name: string;
+  contrast: number | null;
+  verdict: string | null;
+  /** 读出 SNR 实测值（sep/sigma），单列判据，不参与 contrast 判级。 */
+  snr?: number | null;
+  /** 读出 SNR 判级（后端 evaluate_snr_readout 给出）。 */
+  snr_verdict?: string | null;
+  at?: string | null;
+  source?: string | null;
+  batch_id?: string | null;
+  workflow_id?: string | null;
+  run_id?: string | null;
+  task_id?: string | null;
+  /** 性质指标：snr / separation / sigma / p1_i / p1_x / shots。 */
+  properties?: Record<string, number>;
+  /** 其它确实测到的数值指标（不含阈值类字段）。 */
+  other?: Record<string, number>;
+};
+
+/** 有运行记录但没有 contrast 的比特 —— 与「从未测到」严格分开。 */
+export type ChipNoDataQubit = {
+  name: string;
+  records?: number;
+  at?: string | null;
+  source?: string | null;
+};
+
+export type ChipBatchesResponse = {
+  ok: boolean;
+  batches?: ChipBatch[];
+  selected?: ChipBatch | null;
+  count?: number;
+  source?: string | null;
+  warnings?: string[];
+  reason?: string | null;
+};
+
+/** 判级来源：后端 metrics.evaluate_contrast 回带的阈值（若后端提供）；前端只显示不重算。 */
+export type ChipCriteria = {
+  metric?: string;
+  thresholds?: { unusable?: number; weak_but_usable?: number; good?: number; [key: string]: number | undefined };
+  version?: string | number;
+  source?: string;
+};
+
+/**
+ * 人工标注台账（B1）：**与实测真值分层存放**。
+ * 人工只写标签（status）与备注（note），绝不覆盖程序判据的 verdict。
+ */
+export type ChipManualEntry = {
+  /** 人工标签（受控取值：正常 / 存疑 / 损坏 / 待修 / 停用） */
+  status: string;
+  /** 人工备注（自由文本） */
+  note?: string;
+  updated_at?: string;
+  updated_by?: string;
+};
+
+export type ChipManualSnapshot = {
+  snapshot_id: string;
+  path?: string;
+  bytes?: number;
+  at_iso?: string;
+};
+
+export type ChipManualAuditEntry = {
+  id: string;
+  action?: string;
+  qubit?: string | null;
+  before?: ChipManualEntry | null;
+  after?: ChipManualEntry | null;
+  actor?: string;
+  snapshot_id?: string;
+  restored_from?: string;
+  at?: string;
+};
+
+export type ChipManualResponse = {
+  ok: boolean;
+  error?: string;
+  /** 比特名 → 人工标注 */
+  manual?: Record<string, ChipManualEntry>;
+  count?: number;
+  status_options?: string[];
+  audit_tail?: ChipManualAuditEntry[];
+  snapshots?: ChipManualSnapshot[];
+  source?: string;
+};
+
+export type ChipManualWriteRequest = {
+  qubit: string;
+  /** 人工标签；delete=true 时可省略 */
+  status?: string;
+  note?: string;
+  actor?: string;
+  /** 默认 true（干跑，只算计划不落盘）；落盘需 false + confirm=true */
+  dryRun?: boolean;
+  /** 落盘二次确认 */
+  confirm?: boolean;
+  /** 删除该比特的人工标注 */
+  delete?: boolean;
+};
+
+export type ChipManualWriteResponse = {
+  ok: boolean;
+  error?: string;
+  error_code?: string;
+  action?: string;
+  qubit?: string;
+  before?: ChipManualEntry | null;
+  after?: ChipManualEntry | null;
+  dry_run?: boolean;
+  written?: boolean;
+  snapshot_id?: string;
+  audit_id?: string;
+  message?: string;
+};
 
 // ── API Object ────────────────────────────────────────────────────────────────
 
@@ -322,6 +835,119 @@ export const api = {
    */
   listQubits: async () => {
     const res = await fetch(`${API_BASE}/api/quantum/qubits`);
+    return res.json();
+  },
+
+  /**
+   * 芯片视图拓扑（只读）：四片网格 + 比特坐标 + 边，来自 registry.sqlite 推导，
+   * config/chip_topology.json 可人工校正覆盖。
+   */
+  chipTopology: async (): Promise<ChipTopologyResponse> => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/chips`);
+    return res.json();
+  },
+
+  /**
+   * 芯片视图态区分（只读）：本轮 / 最近 24h / 最近 7 天窗口聚合。
+   * verdict 由后端 metrics.evaluate_contrast 判给，前端不重算。
+   * window 是**辅助筛选**，「本轮」由后端按批次（B′）派生；batch 可指定看某一批。
+   */
+  chipState: async (window: ChipStateWindow, batch?: string): Promise<ChipStateResponse> => {
+    const params = new URLSearchParams({ window });
+    if (batch) params.set("batch", batch);
+    const res = await fetch(
+      `${API_BASE}/api/quantum/qubit/chips/state?${params.toString()}`
+    );
+    return res.json();
+  },
+
+  /**
+   * 标定批次列表（只读，B′）：批次由 workflow-runs 实时派生，不落盘、不写库。
+   *
+   * 预留说明：目前芯片视图的批次下拉直接取 `chipState()` 回带的 `batches`
+   * （同一份派生结果，省一次请求），所以本函数**暂无调用方**。
+   * 将来若要做「批次详情页 / 跨片批次浏览」这类独立视图，直接调本函数即可，
+   * 不要为此在组件里重复实现批次派生逻辑。
+   */
+  chipBatches: async (batch?: string): Promise<ChipBatchesResponse> => {
+    const params = new URLSearchParams();
+    if (batch) params.set("batch", batch);
+    const query = params.toString();
+    const res = await fetch(
+      `${API_BASE}/api/quantum/qubit/chips/batches${query ? `?${query}` : ""}`
+    );
+    return res.json();
+  },
+
+  /**
+   * 人工标注台账（只读）：返回某比特的人工标签 + 审计尾 + 快照列表。
+   * 与程序判据结论（verdict）**分层**，人工标注不参与判级、不覆盖 run 真值。
+   */
+  chipManual: async (): Promise<ChipManualResponse> => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/chips/manual`);
+    return res.json();
+  },
+
+  /**
+   * 人工标注写入（增 / 改 / 删）。
+   *
+   * 默认 **干跑**（dry_run=true）：后端只算「将改什么」并返回 plan，不落盘。
+   * 真正落盘需要 `dryRun: false` **且** `confirm: true`；后端落盘前会自动快照
+   * （可回滚），并追加一条审计记录。
+   */
+  chipManualWrite: async (req: ChipManualWriteRequest): Promise<ChipManualWriteResponse> => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/chips/manual/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        qubit: req.qubit,
+        status: req.status,
+        note: req.note ?? "",
+        actor: req.actor ?? "web-ui",
+        dry_run: req.dryRun ?? true,
+        confirm: req.confirm ?? false,
+        delete: req.delete ?? false,
+      }),
+    });
+    return res.json();
+  },
+
+  /**
+   * 回滚人工标注台账到指定快照（需 confirm=true）。
+   * 回滚本身也会先做一次快照 + 写一条审计。
+   */
+  chipManualRollback: async (
+    snapshotId: string,
+    actor = "web-ui"
+  ): Promise<{ ok: boolean; error?: string; restored_from?: string }> => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/chips/manual/rollback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ snapshot_id: snapshotId, actor, confirm: true }),
+    });
+    return res.json();
+  },
+
+  /**
+   * 导出对照表（只读）：程序结论（verdict）与人工标注（manual_status）列名分开，
+   * 统计也分两行（program_verdict / manual_status）。
+   */
+  chipManualExport: async (
+    window: ChipStateWindow = 'today',
+    batch?: string
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    rows?: Array<Record<string, unknown>>;
+    csv?: string;
+    stats?: { program_verdict?: Record<string, number>; manual_status?: Record<string, number> };
+    count?: number;
+  }> => {
+    const params = new URLSearchParams({ window });
+    if (batch) params.set('batch', batch);
+    const res = await fetch(
+      `${API_BASE}/api/quantum/qubit/chips/manual/export?${params.toString()}`
+    );
     return res.json();
   },
 
@@ -379,6 +1005,187 @@ export const api = {
   listDatasets: async (path: string) => {
     const res = await fetch(`${API_BASE}/api/quantum/datasets?path=${encodeURIComponent(path)}`);
     return res.json();
+  },
+
+  // 参数回写方案 C（仅 q2ld3）：候选扫描只读；apply 经服务端闸门 + 独立审计。
+  // agent / 前端 / 插件一律只调这两个端点，不直接 import 厂商库或写 registry。
+  registryWritebackPreview: async (payload: {
+    name: string;
+    datasets?: Array<string | number>;
+    run_id?: string;
+    metrics?: Record<string, unknown>;
+    source_kind?: "fit_metrics" | "dataset";
+    rationale?: string;
+    source_metrics?: Record<string, unknown>;
+    suggested_by?: "fixed_program" | "agent";
+    snapshots?: Record<string, Record<string, unknown>>;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/registry/writeback/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  registryWritebackApply: async (payload: {
+    name: string;
+    datasets?: Array<string | number>;
+    run_id?: string;
+    metrics?: Record<string, unknown>;
+    source_kind?: "fit_metrics" | "dataset";
+    rationale?: string;
+    source_metrics?: Record<string, unknown>;
+    suggested_by?: "fixed_program" | "agent";
+    snapshots?: Record<string, Record<string, unknown>>;
+    dry_run?: boolean;
+    confirm?: boolean;
+    confirm_high_risk?: boolean | Array<string | number> | Record<string, boolean>;
+    high_risk_confirmed_by?: string;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/registry/writeback/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  /**
+   * A4 审计列表：A3 只读查询端点（按比特/时间/结果筛选）。
+   * 只走 GET；后端两个 jsonl 源缺文件视为空，网关不可用会 reject。
+   */
+  registryWritebackRecords: async (filters: {
+    name?: string;
+    qubit?: string;
+    since?: string;
+    until?: string;
+    result?: "ok" | "failed" | "all";
+    limit?: number;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (filters.name?.trim()) query.set("name", filters.name.trim());
+    if (filters.qubit?.trim()) query.set("qubit", filters.qubit.trim());
+    if (filters.since?.trim()) query.set("since", filters.since.trim());
+    if (filters.until?.trim()) query.set("until", filters.until.trim());
+    if (filters.result && filters.result !== "all") query.set("result", filters.result);
+    if (filters.limit !== undefined && Number.isFinite(filters.limit)) {
+      query.set("limit", String(Math.max(1, Math.min(Math.trunc(filters.limit), 1000))));
+    }
+    const q = query.toString();
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/registry/writeback/records${q ? `?${q}` : ""}`);
+    return res.json();
+  },
+
+  // ── lqcs_gateway（:3013 经 Express /api/lqcs/* 代理）───────────────────────
+  // 厂商测控栈接管：栈总览/启停、微波源遥控、registry 管理、历史数据直读。
+  // 写端点由 gateway 服务端闸门强制（allow_execute / allow_registry_write）。
+
+  lqcsStack: async (log?: string) => {
+    const q = log ? `?log=${encodeURIComponent(log)}` : "";
+    const res = await fetch(`${API_BASE}/api/lqcs/stack${q}`);
+    return res.json();
+  },
+
+  // 人工在测控控制台点按钮 + 二次确认 = 显式授权，带 manual_confirm 凭证让服务端审计放行。
+  // 不带凭证的自动请求仍受 allow_execute 闸门约束（默认拒绝）。
+  lqcsStackStart: async (component = "all") => {
+    const res = await fetch(`${API_BASE}/api/lqcs/stack/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ component, manual_confirm: true }),
+    });
+    return res.json();
+  },
+
+  lqcsStackStop: async (component = "all") => {
+    const res = await fetch(`${API_BASE}/api/lqcs/stack/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ component, confirm: component, manual_confirm: true }),
+    });
+    return res.json();
+  },
+
+  lqcsUwaveChannels: async () => {
+    const res = await fetch(`${API_BASE}/api/lqcs/uwave/channels`);
+    return res.json();
+  },
+
+  // gateway _uwave_set_freq 读 data.freq_hz（见 lqcs_gateway/server.py:473-478）；
+  // 原实现误发 { Hz } 导致设频永远拿到 None，这里与后端契约对齐。
+  lqcsUwaveSetFreq: async (device: string, ch: number, freqHz: number) => {
+    const res = await fetch(`${API_BASE}/api/lqcs/uwave/set_freq`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device, ch, freq_hz: freqHz }),
+    });
+    return res.json();
+  },
+
+  /** LO 微波源输出开关（gateway /uwave/set_output，吃 { device, ch, on }）。 */
+  lqcsUwaveSetOutput: async (device: string, ch: number, on: boolean) => {
+    const res = await fetch(`${API_BASE}/api/lqcs/uwave/set_output`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device, ch, on }),
+    });
+    return res.json();
+  },
+
+  lqcsRegistryStatus: async () => {
+    const res = await fetch(`${API_BASE}/api/lqcs/registry/status`);
+    return res.json();
+  },
+
+  lqcsRegistrySwitch: async (target: string) => {
+    const res = await fetch(`${API_BASE}/api/lqcs/registry/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target }),
+    });
+    return res.json();
+  },
+
+  lqcsDataSessions: async (user?: string) => {
+    const q = user ? `?user=${encodeURIComponent(user)}` : "";
+    const res = await fetch(`${API_BASE}/api/lqcs/data/sessions${q}`);
+    return res.json();
+  },
+
+  lqcsDataDatasets: async (path: string) => {
+    const res = await fetch(`${API_BASE}/api/lqcs/data/datasets?path=${encodeURIComponent(path)}`);
+    return res.json();
+  },
+
+  lqcsDataDataset: async (path: string, id: string, maxRows = 2000) => {
+    const q = `path=${encodeURIComponent(path)}&id=${encodeURIComponent(id)}&max_rows=${maxRows}`;
+    const res = await fetch(`${API_BASE}/api/lqcs/data/dataset?${q}`);
+    return res.json();
+  },
+
+  // ── 微服务进程管理（Express /api/services/* → service_control.py）─────────
+  // 只有 SERVICES 白名单里的服务可控；lqcs_gateway 是 external_python，会拒绝自动启停。
+
+  serviceHealth: async () => {
+    const res = await fetch(`${API_BASE}/api/services/health`);
+    return res.json();
+  },
+
+  serviceProcess: async (name: string) => {
+    const res = await fetch(`${API_BASE}/api/services/${encodeURIComponent(name)}/process`);
+    return res.json();
+  },
+
+  serviceControl: async (name: string, action: "start" | "stop" | "restart") => {
+    const res = await fetch(`${API_BASE}/api/services/${encodeURIComponent(name)}/${action}`, {
+      method: "POST",
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload?.ok === false) {
+      throw new Error(payload?.error || `HTTP ${res.status}`);
+    }
+    return payload;
   },
 
   /**
@@ -549,20 +1356,7 @@ export const api = {
     taskId?: string;
     timeout?: number;
     onProgress?: (job: QuantumJobState) => void;
-  }): Promise<{
-    task_id: string;
-    status: string;
-    stdout: string;
-    stderr: string;
-    error: string;
-    result?: unknown;
-    job_id?: string;
-    run_id?: string;
-    trace_id?: string;
-    dataset_ids?: number[];
-    dataset_source?: string;
-    execute_mode?: string;
-  }> => {
+  }): Promise<ExperimentRunResult> => {
     const timeout = options?.timeout || 300;
     const res = await fetch(`${API_BASE}/api/quantum/execute`, {
       method: "POST",
@@ -581,23 +1375,19 @@ export const api = {
 
     const payload = await res.json();
 
-    // producer 语义：排队成功但没有结果 —— 轮询到终态再返回
+    // producer 语义：排队成功但没有结果 —— 轮询到终态再返回。
+    // 用 experimentResultFrom 统一摊平：dataset_ids / job_id / success 都在，
+    // 一键绘图链路靠它拿最新 dataset_num，停止按钮靠它拿 job_id。
     if (isQueuedJob(payload)) {
       const job = await waitForQuantumJob(payload.job_id, {
         timeoutMs: timeout * 1000,
         onProgress: options?.onProgress,
       });
-      return flattenQuantumJob(payload as Record<string, unknown>, job) as {
-        task_id: string;
-        status: string;
-        stdout: string;
-        stderr: string;
-        error: string;
-        result?: unknown;
-      };
+      // job（终态）在后覆盖 submit 的 "queued"，保证 status / result 取终态值
+      return experimentResultFrom({ ...(payload as Record<string, unknown>), ...(job as Record<string, unknown>) }, payload.job_id);
     }
 
-    return payload;
+    return experimentResultFrom(payload as Record<string, unknown>);
   },
 
   /**
@@ -913,7 +1703,7 @@ print(f"readout_fidelity=0.95 t1=2500.0 gate_fidelity=0.992")
 
   // ── `.qwf` 文本工作流 DSL（见 docs/DSL_DESIGN.md）─────────────────────────
 
-  /** 列出服务端的 `.qwf` 示例（运行期 data/workflows/examples/*.qwf，回落到仓库根 qwf_examples/*.qwf）。 */
+  /** 列出服务端的 `.qwf` 示例（运行期 data/workflows/examples/*.qwf，回落到仓库根 qwf_scripts/examples/*.qwf）。 */
   listQwfExamples: async (includeText = false) => {
     const res = await fetch(`${API_BASE}/api/workflow/qwf_examples`, {
       method: "POST",
@@ -981,11 +1771,39 @@ print(f"readout_fidelity=0.95 t1=2500.0 gate_fidelity=0.992")
 
   // ── Workflow Runs ────────────────────────────────────────────────────────
 
-  listWorkflowRuns: async (workflowId?: string, workflowName?: string) => {
+  listWorkflowRuns: async (
+    workflowId?: string,
+    workflowName?: string,
+    opts?: { summary?: boolean; limit?: number; offset?: number },
+  ): Promise<WorkflowRunListResponse> => {
     const params = new URLSearchParams();
     if (workflowId) params.set("workflowId", workflowId);
     if (workflowName) params.set("workflowName", workflowName);
+    if (opts?.summary) params.set("summary", "1");
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    if (opts?.offset) params.set("offset", String(opts.offset));
     const res = await fetch(`${API_BASE}/api/workflow-runs?${params}`);
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    const normalized = normalizeWorkflowRunList(body);
+    // 非 2xx 时无条件带上 HTTP 状态码：响应体解析失败（body=null）时
+    // normalize 只给得出「形状不对」，缺了状态码就没法定位是哪一层挂的。
+    if (!res.ok) {
+      const statusText = `HTTP ${res.status} from /api/workflow-runs`;
+      if (!normalized.error) return { ...normalized, error: statusText };
+      if (normalized.error.includes(statusText)) return normalized;
+      return { ...normalized, error: `${statusText}: ${normalized.error}` };
+    }
+    return normalized;
+  },
+
+  /** 单条 run 完整体（侧栏摘要点开时才拉，含 nodes/context/ir）。 */
+  getWorkflowRun: async (runId: string) => {
+    const res = await fetch(`${API_BASE}/api/workflow-runs/${encodeURIComponent(runId)}`);
     return res.json();
   },
 
@@ -1226,6 +2044,38 @@ print(f"readout_fidelity=0.95 t1=2500.0 gate_fidelity=0.992")
       }),
     });
     return res.json();
+  },
+
+  /**
+   * 厂商 qter.fitData 出图（子进程桥，不依赖 measure_scripts 路径探测）。
+   *
+   * 与 /api/analysis/plot/experiments 的区别：后者在 analysis_service 进程内跑，
+   * 需要 _find_qmclaw_root() 找到含 measure_scripts 的祖先目录（本机没有 → 502）；
+   * 这个端点用 lqcs conda 解释器跑 server/scripts/fitdata_runner.py，能直接用厂商栈。
+   *
+   * 返回体里的 image_url 是站内相对路径（/plots/xxx.png），这里补成绝对 URL 放进 image，
+   * 便于前端和离线 v2（base64）共用一个 <img src>。
+   */
+  plotVendorFitdata: async (params: {
+    dataset_num: number;
+    session_path: string[];
+    command?: string;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/analysis/plot/vendor/fitdata`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dataset_num: params.dataset_num,
+        session_path: params.session_path,
+        command: params.command,
+      }),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    const imageUrl = typeof data?.image_url === "string" ? data.image_url : "";
+    if (data?.success && imageUrl) {
+      data.image = imageUrl.startsWith("http") ? imageUrl : `${API_BASE}${imageUrl}`;
+    }
+    return data;
   },
 
   // ── Variant Generation API ────────────────────────────────────────────────────
@@ -2059,6 +2909,187 @@ print(f"readout_fidelity=0.95 t1=2500.0 gate_fidelity=0.992")
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params),
+    });
+    return res.json();
+  },
+
+  // ── Tier2 模板库（状态机单步动作模板，B2/B3 契约）─────────────────────
+  // 注意：这里的 /api/templates 是 workflow 整条 QWF 模板，粒度不同；
+  // 单步动作模板库走 /api/quantum/qubit/templates，证据/提醒走 /api/quantum/tier3/*。
+
+  tier2Templates: async () => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates`);
+    return res.json();
+  },
+
+  tier2TemplateWrite: async (payload: {
+    edge: string;
+    fn: string;
+    success: boolean;
+    params?: Record<string, unknown>;
+    scope?: string;
+    source?: string;
+    run_id?: string;
+    note?: string;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  tier2TemplateOutcome: async (payload: {
+    template_id?: string;
+    id?: string;
+    edge?: string;
+    fn?: string;
+    success: boolean;
+    run_id?: string;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/outcome`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  tier2TemplateRefresh: async (payload: { limit?: number } = {}) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  tier2TemplateRetire: async (payload: { template_id?: string; id?: string; reason?: string }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/retire`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  tier2TemplateReset: async () => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/reset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    return res.json();
+  },
+
+  /**
+   * 统一模板目录（只读）：workflow `.qwf` 序列 + Tier2 单步模板合一。
+   * 后端 `services/common/template_catalog.py` → GET /qubit/templates/catalog，
+   * 响应 `{ success, ok, total, count, limit, offset, items, filters }`。
+   * items 里 sequence 条目只给摘要 + path（不解析内部步骤）；
+   * step 条目平铺 schema v2 的 14 字段并带 fingerprint。
+   */
+  tier2TemplateCatalog: async (params: {
+    kind?: string;
+    chip?: string;
+    qubit?: string;
+    scope?: string;
+    keyword?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const q = new URLSearchParams();
+    if (params.kind) q.set("kind", params.kind);
+    if (params.chip) q.set("chip", params.chip);
+    if (params.qubit) q.set("qubit", params.qubit);
+    if (params.scope) q.set("scope", params.scope);
+    if (params.keyword) q.set("keyword", params.keyword);
+    if (params.limit !== undefined) q.set("limit", String(params.limit));
+    if (params.offset !== undefined) q.set("offset", String(params.offset));
+    const qs = q.toString();
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/catalog${qs ? `?${qs}` : ""}`);
+    return res.json();
+  },
+
+  /** 重新启用已 retire 的模板（幂等）。后端 server.py `_handle_qubit_template_enable`。 */
+  tier2TemplateEnable: async (payload: {
+    template_id?: string;
+    id?: string;
+    fingerprint?: string;
+    enabled?: boolean;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  /** 有界编辑适用范围 / 参数默认值 / 参数区间。后端 `_handle_qubit_template_update_scope`。 */
+  tier2TemplateUpdateScope: async (payload: {
+    template_id?: string;
+    id?: string;
+    fingerprint?: string;
+    changes?: {
+      applicability?: { chip?: string | null; qubits?: string[]; scope?: string | null };
+      param_defaults?: Record<string, unknown>;
+      param_ranges?: Record<string, unknown>;
+    };
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/update_scope`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  /** 二次确认硬删除（需 confirm:true + expect_fingerprint）。后端 `_handle_qubit_template_delete`。 */
+  tier2TemplateDelete: async (payload: {
+    template_id?: string;
+    id?: string;
+    fingerprint?: string;
+    expect_fingerprint?: string;
+    confirm?: boolean;
+  }) => {
+    const res = await fetch(`${API_BASE}/api/quantum/qubit/templates/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  /**
+   * 判据阈值（只读）。由兄弟任务 t37 提供 GET /api/quantum/criteria，
+   * 透传 server/config/lab_criteria.json 原结构、字段名不改。
+   * 接口未上线时前端只显示「阈值未提供」，**不硬编码任何阈值数字**。
+   */
+  quantumCriteria: async () => {
+    const res = await fetch(`${API_BASE}/api/quantum/criteria`);
+    const text = await res.text();
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    return { ok: res.ok, status: res.status, body };
+  },
+
+  tier3Evidence: async (fingerprint?: string) => {
+    const q = fingerprint ? `?fingerprint=${encodeURIComponent(fingerprint)}` : "";
+    const res = await fetch(`${API_BASE}/api/quantum/tier3/evidence${q}`);
+    return res.json();
+  },
+
+  tier3SuggestionMark: async (suggestion_id: string, status: "acknowledged" | "ignored" | "pending") => {
+    const res = await fetch(`${API_BASE}/api/quantum/tier3/suggestions/mark`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ suggestion_id, status }),
     });
     return res.json();
   },

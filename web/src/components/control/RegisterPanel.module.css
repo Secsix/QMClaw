@@ -1,0 +1,152 @@
+/*
+ * RegisterPanel 的**新增**样式（白名单写回真机那部分）。
+ *
+ * 只给新增元素用；组件里原有的 `qm-reg-*` 字符串 className 一律保持不动
+ * （那份样式在 control-swiss.css 里，别人同时在改，本文件不碰）。
+ */
+
+.writeBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+}
+
+.writeBtn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #38bdf8;
+  background: transparent;
+  color: #38bdf8;
+  cursor: pointer;
+}
+
+.writeBtn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.writeBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.writeBtnGhost {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: transparent;
+  color: rgba(226, 232, 240, 0.85);
+  cursor: pointer;
+}
+
+.writeBtnGhost:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.writeBtnGhost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.writeNote {
+  font-size: 11px;
+  color: rgba(226, 232, 240, 0.62);
+}
+
+.locked {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: rgba(226, 232, 240, 0.6);
+  white-space: nowrap;
+}
+
+.whitelisted {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.result {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.resultOk {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid rgba(74, 222, 128, 0.5);
+  background: rgba(74, 222, 128, 0.1);
+}
+
+.resultErr {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.resultTitle {
+  font-weight: 600;
+  display: block;
+  margin-bottom: 4px;
+}
+
+.resultList {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.resultItem {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+/* 参数回写方案 C：候选扫描/应用区 */
+.writebackPanel {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+}
+
+.writebackHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.writebackList {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.writebackItem {
+  font-size: 11px;
+  line-height: 1.7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}

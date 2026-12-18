@@ -1,6 +1,6 @@
 # 真机接通说明（只读联调）
 
-> 本文是运维/联调手册。设计稿 `docs/REAL_MACHINE_PLAN.md` 与待办总表 `docs/BACKLOG.md` 属**私有文档（不在版本库）**，
+> 本文是运维/联调手册。设计稿 `_local/docs/REAL_MACHINE_PLAN.md` 与待办总表 `_local/docs/BACKLOG.md` 属**私有文档（不在版本库）**，
 > 仅存在于本地开发机。
 > **当前阶段：只读联调。写闸门默认关闭，禁止向真机下发实验或改参。**
 
@@ -37,7 +37,7 @@
 | `connection.port` | LabRAD manager 端口 | `LABRADPORT` env → 本键 → `7682` |
 | `connection.timeout` | 连接超时（秒） | `LABRADTIMEOUT` env → 本键 → `30` |
 | `paths.measure_scripts` | 实验脚本目录 | `MEASURE_SCRIPTS` env → 本键 → 按仓库根推导 |
-| `paths.backend_dir` | 后端目录 | `BACKEND_DIR` env → 本键 → 向上搜索 `measure_scripts` |
+| `paths.backend_dir` | 后端目录 | `BACKEND_DIR` env → 本键 → `<仓库根>/measure_scripts` 或 `<仓库根>/_local/legacy/measure_scripts` |
 
 临时切地址不必改文件：
 
@@ -69,9 +69,18 @@ $env:LABRADPORT = "7682"
 | 键 | 管什么 | env 覆盖 |
 |---|---|---|
 | `allow_execute` | `POST /execute`、agent 实验工具 | `QMCLAW_ALLOW_EXECUTE=1` |
-| `allow_set_params` | `POST /qubit/set_params` | `QMCLAW_ALLOW_SET_PARAMS=1` |
+| `allow_set_params` | `POST /qubit/set_params`、`POST /qubit/apply_dataset` | `QMCLAW_ALLOW_SET_PARAMS=1` |
 
 **默认全 `false`。** 服务端强制，不依赖 LLM 自觉。离线模拟不受闸门限制（不碰硬件）。
+
+**入库值就是 `false`**（`server/config/fallback_config.json` → `quantum_service.actuation` /
+`analysis_service.actuation`，2026-12-02 起与本文档一致）。要开只能由人显式做，二选一：
+
+- 临时开（不落盘）：设环境变量 `QMCLAW_ALLOW_EXECUTE=1` / `QMCLAW_ALLOW_SET_PARAMS=1` 再启服务；
+- 长期开（留痕）：改 `fallback_config.json` 的对应值并重启服务，同时在运行记录里写明是谁、何时、为什么开的。
+
+`/qubit/writer` 可查询服务端当前闸门状态。**闸门开着时，别人在真机上跑 QWF 的写操作不会被挡** ——
+所以「默认关」不是形式，是唯一的防线。`server/tests/test_actuation_gate.py` 把这个默认值钉住。
 
 ### 2.4 其它前置
 
@@ -107,14 +116,14 @@ python "server\scripts\check_readonly_regression.py"
    - `fallback_config.json` → `quantum_service.actuation.allow_execute: true`（`allow_set_params` 同理）
    - 或临时 `$env:QMCLAW_ALLOW_EXECUTE = "1"`
 4. **重启受影响的 Python 服务**（不热重载）
-5. 在本地待办 `docs/BACKLOG.md`（私有文档，不在版本库）或实验日志里**记录**：时间、操作人、打开范围、预计关闭时间
+5. 在本地待办 `_local/docs/BACKLOG.md`（私有文档，不在版本库）或实验日志里**记录**：时间、操作人、打开范围、预计关闭时间
 6. 用完立即改回 `false` 并重启服务
 
 ## 五、故障排查
 
 | 症状 | 可能原因 | 处理 |
 |---|---|---|
-| `/mode` 切 online 后 `connected: false` | host/port 错、防火墙、manager 未起 | 看响应 `error`；跑 `check_labrad_link.py` 看卡在哪一步 |
+| `/mode` 切 online 后 `connected: false` | host/port 错、防火墙、manager 未起 | 看响应 `error`；跑 `_local/scripts/deploy_diff_tools/check_labrad_link.py` 看卡在哪一步 |
 | TCP 通但 `labrad.connect` 失败 | TLS 模式不匹配、密码 | 对齐测控机 manager 配置 |
 | `initialize` 卡在 `switchSession` | DataVault 会话不存在 | 改 `session.json` 为远程已存在的路径 |
 | `FileNotFoundError: temporary directory` | TEMP 不可写 | 修好 TEMP 再启动 |
@@ -154,14 +163,19 @@ python "server\scripts\check_readonly_regression.py"
 `qubits[2]` 是耦合器；底层实验类在 `cz_experiment`（`TQExperiment` 存
 P00/P01/P10/P11）。批量并行用 `MultiDCZTuner` / `SMTRunner`。
 
-**当前 DSL 的缺口**（本轮只登记，未实现）：
+**当前 DSL 的缺口**（上游已于 2026-11-24 补齐大部分）：
 
-1. 后端链只会拼 `sq.xxx(...)` 模块级函数 → 调不到类方法；
-2. `.qwf` 的 `qubits ["q0","q1"]` 描述不了**耦合器**（真机双比特要第三个对象）；
-3. 词表里没有双比特实验的元数声明（`vendor_capabilities.two_qubit.dsl_support=false`）。
+1. ~~后端链只会拼 `sq.xxx(...)` 模块级函数 → 调不到类方法~~ —— 上游已落地 CZ 通路
+   （`vendor_capabilities.two_qubit.dsl_support=true`，IR/RunRequest/compile/host/canvas
+   全链路带独立 `coupler` 字段，词表有 `cz.dcz` 入口）；
+2. ~~`.qwf` 的 `qubits ["q0","q1"]` 描述不了**耦合器**~~ —— 已用独立 `coupler` 字段表达
+   （见 `qwf_scripts/experiments/cz.dcz.qwf`）；
+3. 词表里只覆盖 `cz.dcz` 一个双比特入口，厂商 `DCZTuner` 的其余类方法
+   （`sweep_sq_phase` / `run_xeb` 等）仍无一一对应的词表项 —— 宿主侧用同一个
+   `cz.dcz` 入口 + 边的 `probe` 参数分阶段取证据。
 
-建议的下一步（待拍板）：IR 加 `coupler` 字段（`qubits ["q0","q1"] + coupler "c0"`），
-后端加一条 `cz_nodes` 适配路径（`DCZTuner` 生命周期 + registry 建键 + ZPA 标定前置）。
+建议的下一步（待拍板）：把 `cz.dcz` 的分阶段探针下沉到上游词表，
+让各厂商类方法有一一对应的可执行入口。
 
 ## 八、明确不在本期
 

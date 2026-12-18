@@ -58,6 +58,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import cors from "cors";
 import { generateJobId } from "./queue/job-types";
 import { loadExperimentConfigs, saveExperimentConfigs, getExperimentConfig, updateExperimentConfig, ExperimentConfig } from "./services/experimentConfigService";
+import { handleCriteriaGet, handleCriteriaMethodNotAllowed } from "./services/criteriaService";
 
 // ── Legacy Mode Only Imports ───────────────────────────────────────────────────
 let spawn: typeof import("child_process").spawn | null = null;
@@ -2917,15 +2918,38 @@ app.post("/api/hermes/memory/delete", async (req, res) => {
   }
 });
 
-// Helper to get Hermes skills directory
+/**
+ * 仓库根：从当前文件往上找，第一个同时含 `skills/` 与 `server/` 的目录。
+ *
+ * 不能用固定层数 —— `__dirname` 在 `ts-node` 下是 `server/src`、编译后是 `server/dist`，
+ * 目录重构前又是 `<repo>/Agentic Workflow/qmclaw-server/src`；写死 `../../..` 会让
+ * `/api/hermes/skills` 指到仓库外面去（表现为技能列表永远为空）。
+ */
+function findRepoRoot(): string {
+  const candidates = [process.env.QMCLAW_HOME, path.resolve(__dirname, '..', '..'), process.cwd()];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    let dir = path.resolve(raw);
+    for (let i = 0; i < 5; i += 1) {
+      if (fs.existsSync(path.join(dir, 'server')) && fs.existsSync(path.join(dir, 'skills'))) {
+        return dir;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return path.resolve(__dirname, '..', '..');
+}
+
 // Helper to get Hermes skills directory
 function getHermesSkillsDir(): string {
-  return path.resolve(__dirname, '..', '..', '..', 'skills');
+  return path.join(findRepoRoot(), 'skills');
 }
 
 // Helper to get Hermes memory directory
 function getHermesMemoryDir(): string {
-  return path.resolve(__dirname, '..', '..', '..', 'memory');
+  return path.join(findRepoRoot(), 'memory');
 }
 
 // Helper to get Hermes data directory (cron, config, etc.)
@@ -3979,6 +4003,19 @@ app.post("/api/quantum/backends", async (req, res) => {
   const httpStatus = typeof payload.http_status === "number" ? payload.http_status : 200;
   res.status(httpStatus).json(payload);
 });
+
+/** GET /api/quantum/criteria — 判据阈值只读透传（网关直读 server/config/lab_criteria.json）
+ *
+ * 真源是 `server/config/lab_criteria.json`（人维护，agent 不改）。
+ * 响应体是文件**原始字节**（与文件逐字节等价），字段不裁剪、不改名。
+ * 阈值随时可能被人改 ⇒ 一律 `Cache-Control: no-store`。
+ * 纯只读：写方法显式 405（Express 默认未匹配方法是 404，不够明确）。
+ */
+app.get("/api/quantum/criteria", handleCriteriaGet);
+app.post("/api/quantum/criteria", handleCriteriaMethodNotAllowed);
+app.put("/api/quantum/criteria", handleCriteriaMethodNotAllowed);
+app.delete("/api/quantum/criteria", handleCriteriaMethodNotAllowed);
+app.patch("/api/quantum/criteria", handleCriteriaMethodNotAllowed);
 
 /** GET /datasets — get detailed hardware connection status (microservice) */
 app.get("/hardware/status", async (_req, res) => {

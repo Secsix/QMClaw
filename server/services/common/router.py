@@ -207,31 +207,36 @@ def _match_template(
     templates: Any,
     edge_id: Optional[str],
     fn: Optional[str],
+    *,
+    chip: Optional[str] = None,
+    qubit: Optional[str] = None,
+    scope: Optional[str] = None,
+    params: Any = None,
 ) -> Optional[Dict[str, Any]]:
-    """按边（优先）匹配模板；同一批里选成功率最高、id 字典序最小的那个。"""
-    best: Optional[Dict[str, Any]] = None
-    best_key: Optional[Tuple[int, float, str]] = None
-    for tpl in templates or []:
-        if not isinstance(tpl, dict):
-            continue
-        if str(tpl.get("status") or "").lower() == "retired":
-            continue
-        tpl_edge = tpl.get("edge") or tpl.get("edge_id")
-        if edge_id:
-            if not tpl_edge or str(tpl_edge) != str(edge_id):
-                continue
-        elif tpl_edge:
-            continue
-        tpl_fns = _template_fns(tpl)
-        if fn and tpl_fns and fn not in tpl_fns:
-            # fn 对不上时仍然可用（模板给的是这条边的规范写法），但排序上靠后
-            fn_match = 0
-        else:
-            fn_match = 1 if (fn and tpl_fns) else 0
-        key = (-fn_match, -_bayesian_success_rate(tpl), str(tpl.get("id") or ""))
-        if best_key is None or key < best_key:
-            best, best_key = tpl, key
-    return best
+    """按「边 + 动作 + 芯片 + 比特 + 作用域 + 参数区间」匹配模板，返回最佳一条。
+
+    检索内核在 ``services.common.templates.match_templates``（纯函数、明确返回
+    「未命中」）；这里保持 Router 的老契约——命中返回模板 dict，未命中返回
+    ``None``，由 route() 据此走 G3，**不强行匹配**。
+
+    ``edge_id`` 为空时沿用老语义：只接受没登记边的模板（``none_only``）。
+    排序：动作名命中 → 平滑成功率 → 最近成功时间 → 适用范围具体度 → id。
+    """
+    from services.common.templates import match_templates as _match_templates
+
+    result = _match_templates(
+        list(templates or []),
+        edge=edge_id,
+        fn=fn,
+        chip=chip,
+        qubit=qubit,
+        scope=scope,
+        params=params,
+        edge_mode="any" if edge_id else "none_only",
+    )
+    if not result["hit"]:
+        return None
+    return result["template"]
 
 
 def _is_stable(
@@ -379,6 +384,17 @@ def route(
     criteria_version = crit.get("version") or env.get("criteria_version")
     current_state = str(record.get("state") or "unknown")
     templates = machine.get("templates") or []
+
+    # ---- 检索上下文（Tier2 模板库 v2）：从状态记录提取芯片 / 比特 / 作用域 / 参数 ----
+    # 老记录可能只有 ``qubit`` 字符串，没有 ``scope`` dict —— 这时用 qubit 兜底。
+    _scope = _as_dict(record.get("scope"))
+    _scope_type = _scope.get("type")
+    query_chip = record.get("chip") or env.get("chip")
+    query_qubit = _scope.get("qubits")
+    if not isinstance(query_qubit, (list, tuple)):
+        query_qubit = [record.get("qubit")] if record.get("qubit") else []
+    query_params = _as_dict(record.get("evidence"))
+    query_params = {key: _as_dict(value).get("value") for key, value in query_params.items()}
 
     actuation = _as_dict(env.get("actuation"))
 
@@ -582,7 +598,15 @@ def route(
         fn = cand.get("fn")
         legal_edges = item["resolution"]["legal"]
         edge_id = legal_edges[0].get("id") if legal_edges else None
-        template = _match_template(templates, edge_id, fn)
+        template = _match_template(
+            templates,
+            edge_id,
+            fn,
+            chip=query_chip,
+            qubit=record.get("qubit") or (query_qubit[0] if query_qubit else None),
+            scope=_scope_type,
+            params=query_params,
+        )
         stable = False
         stable_info: Dict[str, Any] = {}
         drift: Optional[Dict[str, Any]] = None

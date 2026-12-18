@@ -196,28 +196,33 @@ class RunRecordWriter:
             return None
 
     def list_records(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """读取最近若干条记录（倒序）。"""
+        """读取最近若干条记录（新→旧）。
+
+        文件名按日期倒序（``20261207.jsonl`` → ``20261205.jsonl``），
+        每个文件内部也按行倒序读（后写的在后面）。两个方向必须一致，
+        否则 ``limit`` 截断会截掉最新文件里的记录——状态机证据链就是这么
+        漏掉刚跑完的 IQraw contrast 的：原先 ``out.reverse()`` 后再 ``[:limit]``
+        实际留下的是最旧的若干条（12-03～12-05），当天的新证据全被丢掉。
+        """
         try:
             path = self._ensure_dir()
             if not path or not os.path.isdir(path):
                 return []
+            limit = max(0, int(limit))
             out: List[Dict[str, Any]] = []
             for fname in sorted(os.listdir(path), reverse=True):
                 if not fname.endswith(".jsonl"):
                     continue
                 with open(os.path.join(path, fname), "r", encoding="utf-8") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            out.append(json.loads(line))
-                        except Exception:
-                            continue
-                if len(out) >= limit:
-                    break
-            out.reverse()
-            return out[: max(0, int(limit))]
+                    lines = [ln.strip() for ln in fh if ln.strip()]
+                for line in reversed(lines):
+                    try:
+                        out.append(json.loads(line))
+                    except Exception:
+                        continue
+                    if len(out) >= limit:
+                        return out[:limit]
+            return out[:limit]
         except Exception:
             return []
 

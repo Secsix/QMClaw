@@ -37,6 +37,7 @@ SERVICE_PORTS: Dict[str, int] = {
     "qubitclient": 3010,
     "qca": 3011,
     "hermes": 3012,
+    "lqcs_gateway": 3013,
 }
 
 # 服务名 → (模块路径, 类名, 构造参数名)。只有要"同进程启动"的服务才需要这一项。
@@ -55,6 +56,7 @@ MERGE_BLOCKERS: Dict[str, str] = {
     "qubitclient": "依赖 VLM 客户端与外部网络超时策略",
     "qca": "内含 LLM 决策循环，长阻塞调用会占住同进程的 GIL/线程",
     "hermes": "自带 cron 线程与技能目录扫描，生命周期独立",
+    "lqcs_gateway": "必须用 lqcs conda 解释器运行（厂商栈 lqms/torch/ray 依赖），不能并入主解释器进程",
 }
 
 # 进程组：名字 → 成员。`merged=True` 表示可以同进程启动（见 start_group.py）。

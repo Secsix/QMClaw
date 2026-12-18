@@ -46,6 +46,20 @@
     "paths": {
       "measure_scripts": null,
       "backend_dir": null
+    },
+    "gateway": {
+      "_comment": "lqcs_gateway 微服务（:3013）的厂商栈参数。机器相关路径（lqcs_env_python / datavault_root / registry_live / registry_sandbox / stack_logs_dir）写 config/system.local.json 的 lqcs.gateway 块覆盖本文件，不入库。",
+      "labrad_host": "127.0.0.1",
+      "labrad_port": 7682,
+      "ray_head_ip": "",
+      "ray_port": 6479,
+      "_ray_custom_resource_comment": "ray named actor 数：device_manager/data_store/uwave_server 各申请 1 个 custom resource，总量必须 >=3 否则第三个 actor 永久 PENDING_CREATION",
+      "ray_custom_resource": 3,
+      "lqcs_env_python": "",
+      "datavault_root": "",
+      "registry_live": "",
+      "registry_sandbox": "",
+      "stack_logs_dir": ""
     }
   },
   "memory": {

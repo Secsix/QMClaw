@@ -14,6 +14,8 @@ cache/
 *.db*
 # Build output
 web/.next/
+# Next dev 误跑 npm run build 后留下的 stale 构建备份（生产构建副本）
+web/.next.stale-*/
 
 server/dist/
 server/data/
@@ -73,6 +75,9 @@ auth.lock
 
 # 服务运行日志（start-services-quiet.ps1 写到这里；含 services-status.json 里的 PID）
 .runtime-logs/
+
+# lqcs_gateway 运行时生成的 actor 启动脚本（等价厂商 _run_dm/_ds/_uw.py，含本机绝对路径，不入库）
+server/services/lqcs_gateway/_vendor_stack/
 
 # 本地离线依赖（rapidocr-onnxruntime 等 OCR 运行时，约 200MB；由 tools/s21_photo_reader 使用）
 .pylibs/
@@ -145,6 +150,7 @@ tools/s21_photo_reader/_tmp_test/
 /hooks/
 /cron/
 # 旧代码与历史脚本（2026-11-24 随仓库重整整体出库；磁盘保留）
+# 2026-11-25：历史目录已整体归档到 _local/legacy/，下面这条只作旧机器兜底
 /legacy/
 # skills/ 下的技能包整体入库；但顶层只保留 README.md 索引，
 # 未在 skills/ 下的散落文件不入库（防止临时草稿被误提交）
@@ -176,12 +182,15 @@ tools/s21_photo_reader/_tmp_test/
 # ---------------------------------------------------------------------------
 # task_queue 账本默认落盘目录（每个 task 一个 json）
 /server/config/tasks/
+# 仓库根 config/tasks/：Hermes HERMES_HOME=仓库根 时 task_queue 的运行时账本
+/config/tasks/
 # Next.js 增量编译缓存
 /web/tsconfig.tsbuildinfo
 # 寄存器快照（本机状态，不是源码）
 /reg_snapshots/
 /t1_fit_q5lu8.png
 # 自检脚本统一落盘目录（运行时产物）
+# 2026-11-25：已改到 _local/artifacts/checks/，下面这条只作旧机器兜底
 /_checks/
 
 # task_queue 账本实际落盘目录（自检 e2e 会生成）
@@ -223,6 +232,7 @@ tools/s21_photo_reader/_tmp_test/
 # 2026-11-24：一次性里程碑自检出库（阶段自检只留本机，不进 GitHub）
 # 阶段自检脚本（_phase2 ~ _phase18 等）是开发期的一次性里程碑证据，
 # 已用 `git rm --cached` 出库；本地文件仍在，可随时跑。
+# 2026-11-25 目录整理：这些一次性脚本统一归档到 `_local/scripts/checks/`。
 # 长期有效的守卫脚本仍入库：_syntax_check.py / _docs_paths_check.py /
 # _service_groups_check.py / _web_proxy_check.py / _p1* / _p2* / _p3_check.py 等。
 # ---------------------------------------------------------------------------
@@ -248,23 +258,13 @@ tools/s21_photo_reader/_tmp_test/
 /q7ld3_*
 /自动化单比特标定/out/
 /自动化单比特标定/model.json
-# 单比特标定流水线的运行产物（离线计划 / 干跑 .qwf / 结果与事件）
-/自动化单比特标定/zpa_pipeline_*output*/
-/自动化单比特标定/zpa_pipeline_dry_manifest.json
-# ↑ 上面 4 条是**根锚定**的，只对仓库根下的同名目录生效；
-# 实际数据目录在 experiments/ 下，所以下面补上正确路径（2026-11-24 修正：
-# 原来只写根锚定版本，对 experiments/ 下的文件完全无效）。
-/experiments/自动化单比特标定/out/
-/experiments/自动化单比特标定/model.json
-/experiments/自动化单比特标定/zpa_pipeline_*output*/
-/experiments/自动化单比特标定/zpa_pipeline_dry_manifest.json
 /wfstatus.json
 /_task_data/
 /_progress_append.md
 /nul
 /docs/reports/
 
-# 根目录一次性实验 .qwf（产品范例在 qwf_examples/，不受影响）
+# 根目录一次性实验 .qwf（产品范例在 qwf_scripts/examples/，不受影响）
 /*.qwf
 
 # 文档口径（2026-11-24 用户决定）：GitHub 上只保留**精简版**——
@@ -309,6 +309,17 @@ tools/s21_photo_reader/_tmp_test/
 /docs/merge_verify_tools/ARCHIVE_CHECK.md
 /docs/merge_verify_tools/MERGED_CONTENT_PREVIEW.md
 
+# --- 本机专属区（2026-11-25 目录整理）---
+# 私有设计文档、一次性脚本、历史资产、过程产物、运行时状态统一收进 _local/，
+# 整个目录不入库（对外只保留精简版）。
+# 布局：_local/docs（私有设计文档） _local/scripts（一次性脚本）
+#      _local/legacy（旧代码资产） _local/artifacts（过程产物）
+#      _local/startup（本机启动脚本）
+/_local/
+
+# 本机临时状态目录（导出中间产物）
+/.tmp_state_pptx/
+
 # --- 本机实验产物与运行数据 ---
 # 真机体检报告（内含 D:\DataVault 数据源路径与实测验活数据）
 /experiments/reports/
@@ -317,25 +328,16 @@ tools/s21_photo_reader/_tmp_test/
 /experiments/s21_image/*.csv
 /experiments/s21_image/*.md
 /experiments/t1_fit_*.png
-/experiments/自动化单比特标定/zpa_v2/predictions/
 # qca_service 运行期索引库（可再生）
 /server/services/qca_service/data/
 # 本机启动备忘（内含本机绝对路径，与 start-qmclaw.cmd 重复）
 /启动命令.txt
 
 # --- DSL 论文实验（BE2）产物与工作区：本地私有 ---
+# 2026-11-25：已归档到 _local/artifacts/，下面两条只作旧机器兜底
 /be2_results/
 /be2_work/
 
-# --- 真机实测数据与训练产物（2026-11-24 出库）---
-# experiments/自动化单比特标定/ 下：原始 S21 测量文件、人工标注、训练出的模型。
-# 这些是现场实测数据（含真实比特 ID 与 DataVault 路径），只留在本机；
-# 代码与流程脚本保留在版本库里。
-/experiments/自动化单比特标定/*.hdf5
-/experiments/自动化单比特标定/actual_manifest_*.json
-/experiments/自动化单比特标定/zpa_interval_labels.json
-/experiments/自动化单比特标定/zpa_interval_model.json
-/experiments/自动化单比特标定/zpa_v2/model.json
 
 # --- 本机部署记录（含本机绝对路径、conda 环境清单、权限排障；仅本地）---
 /docs/DEPLOY_LOCAL.md
@@ -452,3 +454,55 @@ nohup.out
 *.temp
 .DS_Store
 Thumbs.db
+
+# DSH 项目级技能目录：里面是指向 skills/ 的联接（junction/symlink），
+# 属于本机路径，不入库；技能本体在 skills/ 下
+/.dsh/
+
+# --- 一次性服务重启脚本：本机工具，不入库（2026-12-02）---
+/server/.restart_workflow.py
+
+# --- 单比特自动标定：整包出库到本机历史归档（2026-11-27）---
+# 流程脚本与现场数据只留在本机 _local/legacy/；口径已下沉到服务端
+# server/services/analysis_service/calibration_metrics.py，门限真源是
+# server/config/lab_criteria.json 的 calibration_gates 段。
+/tools/single_qubit_auto_calibration/
+/experiments/自动化单比特标定/
+
+# 本机：旧目录结构与临时解压区（服务停机后由人删除 / 可随时清理）
+/Agentic Workflow/
+/_tmp_zip/
+
+# --- 多智能体协作状态与本机计划任务（2026-12-08，不入库）---
+/.agent-teams/
+/nightly_calib_task.cmd
+
+# ---------------------------------------------------------------------------
+# 2026-12-18：.gitignore 收敛（公开仓口径：密钥 / 内部地址 / 个人路径从严）
+# 背景：t1/t2 盘点发现下列「本机产物 / 本机数据 / 本机配置」在磁盘上存在，
+# 但当时没有对应的忽略规则，`git add -A` 有可能把它们重新捞进公开仓。
+# 本节只登记规则，不动任何已跟踪文件；磁盘文件一律保留。
+# ---------------------------------------------------------------------------
+
+# --- 运行时临时目录（根级与子目录都可能出现 tmp* 随机名目录）---
+tmp*/
+**/tmp*/
+
+# --- 本地 Python 轮子（lqms 等私有包只在本机以 .whl 形式存在）---
+*.whl
+
+# --- 本机覆盖配置：全仓任意层级的 *.local.json 都不入库 ---
+# （/server/config/*.local.json 是上面的特例；这一条是全仓泛化版）
+*.local.json
+
+# --- 真机 / 实验数据文件（hdf5 / npy / parquet 快照）---
+*.hdf5
+*.npy
+*.parquet
+
+# --- 仓库根运行时目录（Hermes HERMES_HOME=仓库根，见 AGENTS.md「本机目录布局」）---
+# 这些目录留在仓库根供运行时使用，不许移动，也不许入库
+# （/config/tasks/ 已有特例规则；这里补的是整个根级目录）。
+/config/
+/models/
+/images/

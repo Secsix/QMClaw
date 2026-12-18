@@ -152,6 +152,25 @@ DSL ↔ qiskit 的契约是**代码文本 + `config/experiment_configs.json`**�
 上游有新提交却没 push 时，本仓指针会指向一个远端不存在的 commit，
 `git submodule update` 会报 `not our ref`。
 
+### 2026-12-01 的上游提交（CZ 门 + 运行期后端路由）
+
+| 上游提交 | 内容 |
+|---|---|
+| `91da27c` | CZ 门支持收尾（词表 `cz.dcz`、7 个两比特判据、`default_on` 写副作用 `DCZGate.zpa/phase/length`、CZ 能力键、lint 修正、`examples/06_cz_dcz.qwf`）+ 运行期后端路由（语句级 `backend` > IR 顶层 `backend.name` > 缺省 `lqcs`） |
+| `b98d175` | `docs/CZ_TWO_QUBIT.md` 新增；`docs/BACKEND_ADAPTERS.md` 追加 §13 运行期后端路由 |
+| （待提交） | 两比特指标名对齐：`criteria_metric_name` 增 5 个别名、`evaluate` 支持原始名直评、新增 `metric_lookup_candidates`、quality_gate / stop_when 按别名回退取值；selftest 增 X 组 17 条断言 |
+
+⚠️ **这三个提交目前只在本机**：上游 origin（`https://github.com/Secsix/OpenQWF.git`）
+没有凭据，`git push` 报 `could not read Username`。推之前本仓指针指向的 commit
+在远端不存在，别人 `git submodule update` 会失败 ⇒ **先推上游，再提交本仓指针**。
+
+宿主侧的配套改动（在本仓，不在上游）：
+`server/services/workflow_service/server.py` 的 `_effective_backend()` 后端分派、
+`server/services/common/metrics.py` 的两比特判定器与别名、
+`server/config/lab_criteria.json` 与 `experiment_configs.json` 的镜像、
+`server/tests/test_workflow_backend_dispatch.py`（9 条）与
+`server/tests/test_cz_metric_aliases.py`（29 条）。
+
 ## 常见操作
 
 ```bash
@@ -169,7 +188,7 @@ python tools/check_openqwf_drift.py
 
 # 5) 回归网
 python -m pytest "server/tests" -q
-python qwf_lint.py qwf_examples/*.qwf        # 必须 0 error
+python qwf_lint.py qwf_scripts/examples/*.qwf        # 必须 0 error
 ```
 
 ## 故障排查

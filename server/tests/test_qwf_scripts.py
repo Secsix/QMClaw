@@ -28,7 +28,7 @@ import sys
 import pytest
 
 SERVER_ROOT = pathlib.Path(__file__).resolve().parents[1]
-REPO_ROOT = SERVER_ROOT.parent.parent
+REPO_ROOT = SERVER_ROOT.parent
 SCRIPTS_DIR = REPO_ROOT / "qwf_scripts"
 EXPERIMENTS_DIR = SCRIPTS_DIR / "experiments"
 WORKFLOWS_DIR = SCRIPTS_DIR / "workflows"

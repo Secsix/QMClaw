@@ -1,13 +1,15 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Responsive, WidthProvider, type Layout, type Layouts } from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
 import "react-resizable/css/styles.css";
 
 import "./control-grid.css";
+import "./control-swiss.css";
 
 import ControlCardFrame from "./ControlCardFrame";
+import { IconLiveLab, IconQwfFlow, IconRunHistory, IconStateMachine } from "./icons/ControlIcons";
 import {
   CONTROL_BREAKPOINTS,
   CONTROL_BREAKPOINT_KEYS,
@@ -15,7 +17,12 @@ import {
   CONTROL_COLS,
   GRID_MARGIN,
   GRID_ROW_HEIGHT,
+  applyInverseResize,
+  resizeAxisFromTarget,
+  type ControlBreakpoint,
   type ControlCardId,
+  type ControlGridItem,
+  type ControlResizeAxis,
 } from "./controlLayout";
 import type { ControlLayoutApi } from "./useControlLayout";
 
@@ -36,6 +43,13 @@ interface Props {
 
 const META = new Map(CONTROL_CARDS.map((c) => [c.id, c]));
 
+/** 卡片 → 图标（与图标卡片组同一套几何语言） */
+const CARD_ICONS: Record<ControlCardId, ReactNode> = {
+  stateGraph: <IconStateMachine size={22} />,
+  qwfFlow: <IconQwfFlow size={22} />,
+  liveExperiment: <IconLiveLab size={22} />,
+};
+
 /**
  * /control 的可配置栅格。
  *
@@ -44,6 +58,17 @@ const META = new Map(CONTROL_CARDS.map((c) => [c.id, c]));
  */
 export default function ControlCardGrid({ layout, cards }: Props) {
   const { state, editing, ready } = layout;
+
+  // 当前断点：RGL 的 resize 回调只带当前断点的布局，得知道往哪写回
+  const [bp, setBp] = useState<ControlBreakpoint>("lg");
+  // resize 之前的布局快照，用来算「公共边两侧反向缩放」的增量
+  const resizeSnapshot = useRef<ControlGridItem[] | null>(null);
+  // 这一次拖的是哪个手柄（e/w = 公共边，两侧联动；se/sw = 自己的角，只改自己）
+  const resizeAxis = useRef<ControlResizeAxis | null>(null);
+  // 这一次被拖的是哪张卡（RGL 回调里给的被拖条目，比 diff 猜可靠）
+  const resizeTarget = useRef<string | null>(null);
+  // onResizeStop 之后 RGL 还会再回调一次 onLayoutChange，这一次也要按快照修正
+  const pendingFinalAdjust = useRef(false);
 
   const visible = useMemo(
     () => cards.filter((c) => !state.hidden.includes(c.id)),
@@ -76,24 +101,93 @@ export default function ControlCardGrid({ layout, cards }: Props) {
     return out;
   }, [state.layouts, state.hidden]);
 
-  return (
-    <div>
-      <div className="qm-layout-toolbar">
-        <button
-          type="button"
-          className="qm-layout-btn"
-          data-active={editing ? "true" : "false"}
-          onClick={layout.toggleEditing}
-        >
-          {editing ? "✓ 完成编辑" : "⚙ 编辑布局"}
-        </button>
+  // ── 缩放：公共边两侧反向缩放；自己的边角只改自己 ──────────────────────
+  const handleResizeStart = useCallback(
+    (nextLayout: Layout[], _oldItem?: Layout, _newItem?: Layout, _placeholder?: Layout | null, e?: Event) => {
+      resizeSnapshot.current = nextLayout.map((it) => ({
+        i: it.i,
+        x: it.x,
+        y: it.y,
+        w: it.w,
+        h: it.h,
+        minW: it.minW,
+        minH: it.minH,
+      }));
+      // 从 mousedown 目标认出拖的是哪个手柄（react-resizable-handle-e 之类）
+      resizeAxis.current = resizeAxisFromTarget(e?.target ?? null);
+      // RGL 回调的第 2 个参数就是被拖的那张卡
+      resizeTarget.current = _oldItem?.i ?? null;
+      pendingFinalAdjust.current = false;
+    },
+    []
+  );
 
-        {editing ? (
-          <>
-            <span className="qm-layout-hint">
-              拖卡片标题栏移动、拖右下角改大小；布局按当前屏幕宽度分别记忆，存在本机浏览器
-            </span>
-            <button type="button" className="qm-layout-btn" onClick={layout.reset}>
+  const handleResize = useCallback(
+    (nextLayout: Layout[], _oldItem?: Layout, newItem?: Layout) => {
+      const snapshot = resizeSnapshot.current;
+      if (!snapshot) return;
+      if (newItem?.i) resizeTarget.current = newItem.i;
+      const adjusted = applyInverseResize(
+        snapshot,
+        nextLayout as unknown as ControlGridItem[],
+        CONTROL_COLS[bp],
+        resizeAxis.current,
+        resizeTarget.current
+      );
+      pendingFinalAdjust.current = true;
+      layout.handleLayoutChange(adjusted as unknown as Layout[], {
+        ...gridLayouts,
+        [bp]: adjusted as unknown as Layout[],
+      });
+    },
+    [bp, gridLayouts, layout]
+  );
+
+  const handleResizeStop = useCallback(() => {
+    // 松手后 RGL 还会再给一次 onLayoutChange，标记一下让那次也按快照修正
+    pendingFinalAdjust.current = resizeSnapshot.current !== null;
+  }, []);
+
+  const handleLayoutChange = useCallback(
+    (nextLayout: Layout[], allLayouts: Layouts) => {
+      const snapshot = resizeSnapshot.current;
+      if (pendingFinalAdjust.current && snapshot) {
+        const adjusted = applyInverseResize(
+          snapshot,
+          nextLayout as unknown as ControlGridItem[],
+          CONTROL_COLS[bp],
+          resizeAxis.current,
+          resizeTarget.current
+        );
+        pendingFinalAdjust.current = false;
+        resizeSnapshot.current = null;
+        resizeAxis.current = null;
+        resizeTarget.current = null;
+        layout.handleLayoutChange(adjusted as unknown as Layout[], {
+          ...allLayouts,
+          [bp]: adjusted as unknown as Layout[],
+        });
+        return;
+      }
+      layout.handleLayoutChange(nextLayout, allLayouts);
+    },
+    [bp, layout]
+  );
+
+  const handleBreakpointChange = useCallback((next: string) => {
+    if ((CONTROL_BREAKPOINT_KEYS as readonly string[]).includes(next)) {
+      setBp(next as ControlBreakpoint);
+    }
+  }, []);
+
+  return (
+    <div className="qm-layout-wrap" data-editing={editing ? "true" : "false"}>
+      {/* 编辑布局开关已上移到顶栏（与刷新/主题同排），这里只保留编辑提示与恢复操作。 */}
+
+      {editing ? (
+        <div className="qm-layout-fab-panel" data-qm-layout-panel="editing">
+          <div className="qm-layout-fab-actions">
+            <button type="button" className="qm-btn" onClick={layout.reset}>
               ↺ 恢复默认布局
             </button>
             {hiddenCards.length > 0 ? (
@@ -103,7 +197,7 @@ export default function ControlCardGrid({ layout, cards }: Props) {
                   <button
                     key={c.id}
                     type="button"
-                    className="qm-layout-btn"
+                    className="qm-btn"
                     onClick={() => layout.show(c.id)}
                     title={`显示「${c.title}」`}
                   >
@@ -112,26 +206,23 @@ export default function ControlCardGrid({ layout, cards }: Props) {
                 ))}
               </span>
             ) : null}
-          </>
-        ) : state.hidden.length > 0 ? (
+          </div>
+        </div>
+      ) : state.hidden.length > 0 ? (
+        <div className="qm-layout-fab-panel" data-qm-layout-panel="hidden">
           <span className="qm-layout-hint">
-            已隐藏 {state.hidden.length} 张卡片（点「编辑布局」可恢复）
+            已隐藏 {state.hidden.length} 张卡片（点顶栏「编辑布局」可恢复）
           </span>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       {!ready ? null : visible.length === 0 ? (
-        <div
-          style={{
-            border: "1px dashed var(--qm-border)",
-            borderRadius: "0.6rem",
-            padding: "2rem 1rem",
-            textAlign: "center",
-            color: "var(--qm-text-mute)",
-            fontSize: "0.8rem",
-          }}
-        >
-          所有卡片都已隐藏 —— 点「编辑布局」→「＋ …」把它们加回来，或「恢复默认布局」。
+        <div className="qm-empty">
+          <span className="qm-empty-icon">
+            <IconRunHistory size={30} />
+          </span>
+          <span className="qm-kicker">No cards</span>
+          所有卡片都已隐藏 —— 点顶栏「编辑布局」→「＋ …」把它们加回来，或「恢复默认布局」。
         </div>
       ) : (
         <div className="qm-control-grid" data-editing={editing ? "true" : "false"}>
@@ -149,7 +240,12 @@ export default function ControlCardGrid({ layout, cards }: Props) {
             compactType="vertical"
             preventCollision={false}
             useCSSTransforms
-            onLayoutChange={layout.handleLayoutChange}
+            resizeHandles={["se", "sw", "e", "w"]}
+            onBreakpointChange={handleBreakpointChange}
+            onResizeStart={handleResizeStart}
+            onResize={handleResize}
+            onResizeStop={handleResizeStop}
+            onLayoutChange={handleLayoutChange}
           >
             {visible.map((card) => {
               const meta = META.get(card.id);
@@ -157,6 +253,9 @@ export default function ControlCardGrid({ layout, cards }: Props) {
                 <div key={card.id} className="qm-grid-item">
                   <ControlCardFrame
                     title={meta?.title ?? card.id}
+                    index={meta?.index}
+                    kicker={meta?.kicker}
+                    icon={CARD_ICONS[card.id]}
                     subtitle={card.subtitle}
                     right={card.right}
                     editing={editing}

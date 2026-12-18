@@ -159,7 +159,7 @@ import sq
 # Connect
 cxn = labrad.connect(host='localhost', port=7682)
 s = switchSession(cxn, user='YOUR_USERNAME')
-qobj = s.YOUR_QUBIT_NAME  # e.g., 'q11ld4'
+qobj = s.YOUR_QUBIT_NAME  # e.g., 'q1'
 ```
 
 > **Note:** The quantum control system setup varies by lab. Consult your system administrator for the correct connection parameters and workflow directory path.
@@ -248,7 +248,7 @@ MCP 服务器入口随实验室部署方式而变（`swiftmcp` / docker-compose 
 | Skill | Purpose | Trigger Keywords |
 |-------|---------|------------------|
 | `qmclaw-framework-overview` | Framework architecture, six-layer stack | "QMClaw", "框架介绍", "架构" |
-| `qmclaw-decision-architecture` | L1/L2/L3 decision layers, RuleEngine | "决策", "RuleEngine", "规则" |
+| `qmclaw-decision-architecture` | Tier1 state machine / Tier2 template library / Tier3 LLM generation (formerly L1/L2/L3) | "决策", "规则引擎", "规则" |
 | `qmclaw-tuneup-workflow` | 15-step calibration, state machine, Panel batch | "校准", "调校", "calibration", "tune-up" |
 | `qmclaw-tool-scheduling` | Tool whitelist, MCP, Center Agent, Backend Adapter | "工具调度", "后端", "tool scheduling" |
 | `qmclaw-service-endpoints` | All microservice endpoints (port / path / request body) | "微服务", "端点", "API", "端口" |
@@ -279,7 +279,7 @@ If the skill responds correctly, the installation is successful.
 # ① 仓库级自检（无需真机，17 项离线检查）
 python checks/run_all_checks.py
 
-# ② 实验室工作流包冒烟测试（需要 legacy/new_ctrl，缺失时会提示 SKIP）
+# ② 实验室工作流包冒烟测试（需要 _local/legacy/new_ctrl，缺失时会提示 SKIP）
 python server/tests/test_smoke.py
 ```
 
@@ -297,7 +297,7 @@ Expected output:
   ==================================================
 ```
 
-若本机没有 `legacy/new_ctrl`，第 ② 步会直接提示 `SKIP` 并正常退出。
+若本机没有 `_local/legacy/new_ctrl`，第 ② 步会直接提示 `SKIP` 并正常退出。
 
 ### 6.3 Verify MCP Server (Optional)
 
@@ -322,11 +322,11 @@ curl -s http://127.0.0.1:8008/mcp | head -c 100
 
 `new_ctrl` / `new_templates` are **laboratory-side workflow packages and are not
 part of this repository** (they usually sit in a lab's `sq_workflow` directory,
-or in the local `legacy/` folder). Point Python at them:
+or in the local `_local/legacy/` folder). Point Python at them:
 
 ```bash
-# Option 1: legacy/ inside this repo
-export PYTHONPATH="$(pwd)/legacy:$PYTHONPATH"
+# Option 1: _local/legacy/ inside this repo
+export PYTHONPATH="$(pwd)/_local/legacy:$PYTHONPATH"
 
 # Option 2: your own laboratory workflow directory
 export PYTHONPATH="/path/to/sq_workflow:$PYTHONPATH"
@@ -381,7 +381,7 @@ If the MCP server is not reachable:
 curl -s http://127.0.0.1:8008/mcp
 
 # If not running, start it
-python mcp_tools_new.py  # 本机脚本（gitignored，不随仓库分发）；或 docker-compose up -d
+python _local/scripts/root/mcp_tools_new.py  # 本机脚本（gitignored，不随仓库分发）；或 docker-compose up -d
 ```
 
 ---

@@ -8,6 +8,7 @@ import { useModelStore } from '../../store/modelStore';
 import { api } from '../../lib/api';
 import { toBackendCanvas, contextFromNodes } from '../../lib/qwfBridge';
 import QwfFieldsEditor from './QwfFieldsEditor';
+import { NODE_TYPE_ORDER, nodeMeta } from '../../lib/workflowNodeStyle';
 
 interface Props {
   nodeId: string | null;
@@ -63,24 +64,13 @@ const NodeConfigPanel = memo(({ nodeId, onClose, onRunNode }: Props) => {
     updateNode(node.id, { config: newConfig });
   };
 
-  const nodeTypeLabels: Record<NodeType, string> = {
-    experiment: '🔬 Experiment',
-    quality_gate: '✅ Quality Gate',
-    decision: '🧠 LLM Decision',
-    analyze: '📊 Analyze',
-    adjust_params: '⚙️ Adjust Params',
-    image_analysis: '🖼 Image Analysis',
-    image_classification: '🧠 Image Classification',
-    print: '📝 Print',
-    parallel: '⚡ Parallel',
-    while: '🔄 While Loop',
-    notify: '📢 Notify',
-    context: '📦 Context',
-    contrast: '🎯 Contrast',
-    code: '🐍 Code',
-    llm: '💬 LLM Call',
-    dsl_unknown: '🧱 DSL（画布暂不支持）',
-  };
+  // 图标与英文名来自共享模块（唯一权威源），避免与两个运行视图漂移
+  const nodeTypeLabels = Object.fromEntries(
+    NODE_TYPE_ORDER.map((t) => {
+      const m = nodeMeta(t);
+      return [t, `${m.icon} ${t === "dsl_unknown" ? "DSL（画布暂不支持）" : m.enLabel}`];
+    }),
+  ) as unknown as Record<NodeType, string>;
 
   const nodeType = node.data.type;
   const lastResult = lastResults[nodeId || ''];
@@ -828,7 +818,7 @@ const ConfigForm = memo(({ nodeType, config, allNodes, onChange, availableVariab
               value={qubitValue}
               onChange={(v) => onChange('qubit', v)}
               availableVariables={availableVariables}
-              placeholder="e.g. {{qubit}} or q3ld4"
+              placeholder="e.g. {{qubit}} or q0"
             />
             {isQubitMissing && (
               <div style={{

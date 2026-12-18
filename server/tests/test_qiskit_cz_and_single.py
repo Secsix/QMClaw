@@ -45,7 +45,7 @@ from services.quantum_service.offline_simulator import (  # noqa: E402
     ExperimentSimulator,
 )
 
-_REPO_ROOT = _SERVER_DIR.parents[1]
+_REPO_ROOT = _SERVER_DIR.parents[0]
 _SCRIPT = _REPO_ROOT / "qwf_scripts" / "experiments" / "cz.dcz.qwf"
 _CONFIG_PATH = _SERVER_DIR / "config" / "experiment_configs.json"
 

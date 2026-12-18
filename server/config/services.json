@@ -74,6 +74,16 @@
       "enabled": true,
       "script": "services/hermes_service/server.py",
       "description": "Hermes Agent 服务 - AI 对话、工具调用、ReAct 推理"
+    },
+    "lqcs_gateway": {
+      "host": "localhost",
+      "port": 3013,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/lqcs_gateway/server.py",
+      "description": "测控栈接管网关 - 厂商栈启停/微波源遥控/registry管理/历史数据直读（须用 lqcs conda 解释器运行）",
+      "external_python": true,
+      "_external_python_doc": "true = start_all_services.py 不得用主解释器拉起；由人用 _local/startup/start-lqcs-gateway.ps1 在 lqcs conda 环境单独启动。健康检查仍探测 :3013。"
     }
   }
 }

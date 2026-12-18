@@ -61,7 +61,8 @@ class ExperimentModule:
             name="Ramsey with Detuning",
             description="Ramsey with detuning - measure T2* dephasing time",
             function="sq.ramsey_df",
-            default_params={"do_plot": True},
+            # 厂商库默认 update=True 会隐式写 f10/f21；写参数统一走六闸端点
+            default_params={"do_plot": True, "update": False},
             metrics_to_extract=["T2", "detuning", "f10"],
         ),
         "piamp": ExperimentConfig(

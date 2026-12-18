@@ -17,7 +17,10 @@
 | `iqraw_contrast_tune.py` | 读出对比度迭代调参（iqraw→piamp→pidf 循环） | 走 `POST :3003/execute`；技能 `skills/qubit-contrast-tuning/` 指向它 |
 | `qubit_health_report/` | 比特健康报告生成 | 见其 `README.md` |
 | `s21_photo_reader/` | S21 照片读取（实验辅助） | 见其 `README.md` |
-| `single_qubit_auto_calibration/` | 单比特自动标定 | 见其 `README.md` |
+
+单比特自动标定（`tools/single_qubit_auto_calibration/`）已出库到本机历史归档，
+指标与门限口径留在服务端 `server/services/analysis_service/calibration_metrics.py`，
+门限真源 `server/config/lab_criteria.json` 的 `calibration_gates` 段。
 
 ## QWF 薄壳：仓根三个入口
 
@@ -49,15 +52,15 @@ submodule 没拉全时，薄壳会直接报错并给出上面这条提示（不�
 
 ```bash
 # 生成 .qwf（budget 三件套齐全）
-python qwf_gen.py --fn sq.t1 --qubit q4ld3 --param zpa=0.0 --param delay=0,84000,6000 --out t1_q4ld3.qwf
+python qwf_gen.py --fn sq.t1 --qubit q2 --param zpa=0.0 --param delay=0,2000,100 --out t1_q2.qwf
 
 # 静态体检（不起服务、不碰硬件）
-python qwf_lint.py t1_q4ld3.qwf
-python qwf_lint.py t1_q4ld3.qwf --json --strict
+python qwf_lint.py t1_q2.qwf
+python qwf_lint.py t1_q2.qwf --json --strict
 
 # 跑实验
-python qwf_run.py t1_q4ld3.qwf --dry        # 干跑
-python qwf_run.py t1_q4ld3.qwf --if yes     # 真跑
+python qwf_run.py t1_q2.qwf --dry        # 干跑
+python qwf_run.py t1_q2.qwf --if yes     # 真跑
 
 # 批量
 python tools/qwf_exp.py --list

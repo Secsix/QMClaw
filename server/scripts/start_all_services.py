@@ -108,6 +108,16 @@ SERVICES = {
         "script": "services/hermes_service/server.py",
         "description": "Hermes Agent 服务",
     },
+    # lqcs_gateway 必须用 lqcs conda 解释器跑（厂商栈硬约束：lqms/torch/ray 依赖
+    # 都在那个环境里）。start_all_services 用的是本仓主解释器，起不了它——
+    # 这里的条目只用于健康检查与 services.json 汇报；真正拉起走独立启动脚本
+    # _local/startup/start-lqcs-gateway.ps1（由人启动）。
+    "lqcs_gateway": {
+        "port": 3013,
+        "script": "services/lqcs_gateway/server.py",
+        "description": "LQCS 厂商测控网关（需 lqcs conda 环境）",
+        "external_python": True,
+    },
 }
 
 # 全局进程列表
@@ -258,6 +268,14 @@ def is_port_in_use(port: int) -> bool:
 
 def start_service(name: str, config: dict, output_queue: queue.Queue) -> subprocess.Popen:
     """启动单个服务"""
+    # lqcs_gateway 需要 lqcs conda 解释器（厂商栈硬约束），主解释器起不了它。
+    # 这里只提示，由人用 _local/startup/start-lqcs-gateway.ps1 单独启动；
+    # wait_for_services 仍会检查它的 /health，人拉起后这里能确认就绪。
+    if config.get("external_python"):
+        print(f"[start_all] ⏭️  {name}: needs external interpreter (lqcs conda) - NOT auto-started")
+        print(f"[start_all]    Start it manually: _local/startup/start-lqcs-gateway.ps1")
+        return None
+
     script_path = config["script"]  # 如 "services/llm_service/server.py"
 
     # 转换为模块路径: services.llm_service.server
@@ -589,8 +607,15 @@ def main():
             processes.append(proc)
 
     if not processes:
-        print("[start_all] No services started")
-        return
+        # lqcs_gateway 这类外部解释器服务被故意跳过不算失败（人手动拉起），
+        # 只要至少有一个普通服务被启动就继续走就绪等待。
+        external = [n for n in to_start
+                    if (load_config().get(n) or SERVICES.get(n, {})).get("external_python")]
+        if external:
+            print(f"[start_all] External-interpreter services deferred: {', '.join(external)}")
+        else:
+            print("[start_all] No services started")
+            return
 
     # 等待服务就绪
     wait_for_services()

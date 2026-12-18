@@ -280,18 +280,21 @@ class TestPairStructure(unittest.TestCase):
         self.assertIn("unknown", qubit["states"])
         self.assertNotIn("unknown", machine_for_scope(SCOPE_PAIR)["states"])
 
-    def test_pair_edges_are_not_dsl_executable(self):
+    def test_pair_edges_are_dsl_executable(self):
         view = machine_for_scope(SCOPE_PAIR)
         for edge in view["edges"]:
-            self.assertFalse(edge["action"].get("dsl_support"), edge["id"])
-            self.assertTrue(edge["action"].get("vendor_method"), edge["id"])
+            action = edge["action"]
+            self.assertTrue(action.get("dsl_support"), edge["id"])
+            self.assertEqual(action.get("dsl_fn"), "cz.dcz", edge["id"])
+            self.assertTrue(action.get("probe"), edge["id"])
+            self.assertTrue(action.get("vendor_method"), edge["id"])
 
     def test_state_table_pair(self):
         table = state_table_pair()
         self.assertEqual(table["scope"], SCOPE_PAIR)
         self.assertEqual(table["states"], PAIR_STATES)
         self.assertEqual(table["prerequisite_state"], PREREQUISITE_STATE)
-        self.assertFalse(table["execution"]["dsl_support"])
+        self.assertTrue(table["execution"]["dsl_support"])
 
     def test_state_table_extended_pair(self):
         table = state_table_extended(scope=SCOPE_PAIR)
@@ -302,23 +305,27 @@ class TestPairStructure(unittest.TestCase):
 
 
 class TestExecutionCapability(unittest.TestCase):
-    def test_hold_semantics(self):
+    def test_executable_by_default(self):
+        """判据文件里 dsl_support=true（词表有 cz.dcz + coupler）⇒ 执行层解锁。"""
         cap = execution_capability()
+        self.assertTrue(cap["dsl_support"])
+        self.assertTrue(cap["executable"])
+        self.assertFalse(cap["requires_dsl_extension"])
+        self.assertEqual(cap["blocked_by"], [])
+        self.assertEqual(cap["vendor"]["class"], "DCZTuner")
+
+    def test_hold_semantics_when_dsl_support_disabled(self):
+        """把真源改回 false ⇒ 仍必须 HOLD（不假装可执行）。"""
+        criteria = copy.deepcopy(load_criteria())
+        criteria.setdefault("capabilities", {}).setdefault("two_qubit_vendor", {})[
+            "dsl_support"
+        ] = False
+        cap = execution_capability(criteria)
         self.assertFalse(cap["dsl_support"])
         self.assertFalse(cap["executable"])
         self.assertTrue(cap["requires_dsl_extension"])
         self.assertEqual(cap["blocked_by"], ["dsl:coupler_topology"])
-        self.assertIn("耦合器", cap["dsl_gap"])
         self.assertEqual(cap["vendor"]["class"], "DCZTuner")
-
-    def test_becomes_executable_when_dsl_supports(self):
-        criteria = copy.deepcopy(load_criteria())
-        criteria.setdefault("capabilities", {}).setdefault("two_qubit_vendor", {})[
-            "dsl_support"
-        ] = True
-        cap = execution_capability(criteria)
-        self.assertTrue(cap["executable"])
-        self.assertEqual(cap["blocked_by"], [])
 
 
 class TestEvidenceFromPairRecords(unittest.TestCase):
@@ -444,9 +451,16 @@ class TestPairServerHandlers(unittest.TestCase):
 
     def _call(self, handler, payload, records=None):
         service = self._service()
+        # 台账记录与演练证据库都要隔离：本机跑过控制台演示后，
+        # server/data/state_ledger/evidence.json 里会留下演练证据，
+        # 直接读会把 pair 状态推成 gate_verified，用例就不再测"没有证据"这条路径。
+        empty_drill = {"values": {}, "sources": {}, "entries": [], "available": True}
         with mock.patch(
             "services.common.runrecord.RunRecordWriter.list_records",
             return_value=list(records or []),
+        ), mock.patch(
+            "services.quantum_service.server.QuantumService._drill_evidence",
+            return_value=dict(empty_drill),
         ):
             return handler(payload)
 
@@ -466,18 +480,43 @@ class TestPairServerHandlers(unittest.TestCase):
         self.assertEqual(result["state"]["state"], "pair_ready")
         self.assertFalse(result["prerequisites"]["satisfied"])
         self.assertIn("execution", result)
-        self.assertFalse(result["execution"]["dsl_support"])
+        self.assertTrue(result["execution"]["dsl_support"])
+        self.assertTrue(result["execution"]["executable"])
 
     def test_state_handler_rejects_wrong_arity(self):
         result = self._call(self._service()._handle_qubit_pair_state, {"qubits": ["q0"]})
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "validation_error")
 
-    def test_route_handler_forces_hold(self):
+    def test_route_handler_keeps_router_decision_when_executable(self):
+        """执行层解锁后不再把判定改写成 hold：Router 的原判定保留。"""
         result = self._call(
             self._service()._handle_qubit_pair_route,
             {"qubits": ["q0", "q1"], "coupler": 2, "actions": ["cz.initialize_gate"]},
         )
+        self.assertTrue(result["success"])
+        self.assertTrue(result["executable"])
+        self.assertFalse(result["requires_dsl_extension"])
+        self.assertEqual(result["blocked_by"], [])
+        # 原判定保留下来（pair 无模板 → G3 ask_llm），不被执行层改写
+        self.assertEqual(result["decision"], result["router_decision"])
+        self.assertEqual(result["branch"], result["router_branch"])
+        self.assertNotEqual(result["decision"], "hold")
+        self.assertIn("execution_note", result)
+
+    def test_route_handler_forces_hold_when_execution_locked(self):
+        """执行层被关掉（dsl_support=false）时，仍然一律 hold + G4 + needs_human。"""
+        criteria = copy.deepcopy(load_criteria())
+        criteria.setdefault("capabilities", {}).setdefault("two_qubit_vendor", {})[
+            "dsl_support"
+        ] = False
+        with mock.patch(
+            "services.common.pair_state.load_criteria", return_value=criteria
+        ):
+            result = self._call(
+                self._service()._handle_qubit_pair_route,
+                {"qubits": ["q0", "q1"], "coupler": 2, "actions": ["cz.initialize_gate"]},
+            )
         self.assertTrue(result["success"])
         self.assertEqual(result["decision"], "hold")
         self.assertEqual(result["branch"], "G4")
@@ -530,7 +569,7 @@ class TestPairServerHandlers(unittest.TestCase):
             },
         ):
             result = self._service()._handle_qubit_pair_route({"qubits": ["q0", "q1"]})
-        self.assertEqual(result["decision"], "hold")
+        self.assertEqual(result["decision"], "accept")
         self.assertEqual(result["chosen_action"]["params"]["qubits"], ["q0", "q1"])
         self.assertEqual(result["chosen_action"]["params"]["coupler"], 2)
 

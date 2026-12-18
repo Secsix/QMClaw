@@ -207,10 +207,14 @@ class LabRADClient:
                 return False
 
             print(f"[Quantum] Connecting to Ray at {head_ip}:{port}...", flush=True)
+            # 不要传 _node_ip_address：显式指定会让本进程被 Ray 当作独立节点，
+            # 进而在 10036 上起 dashboard-agent gRPC server；lqcs_gateway 的
+            # UwaveClient 已在同一台机上 ray.init 占用该端口 → C 层 Check failed
+            # 直接杀进程（见 logs/quantum-*.err.log）。不传时走正常 client 连接，
+            # 复用现有集群，端口冲突消失（2026-12-07 实测）。
             ray.init(
                 address=f"{head_ip}:{port}",
                 namespace='main',
-                _node_ip_address=node_ip,
                 log_to_driver=False,
             )
             print("[Quantum] Ray connected successfully", flush=True)

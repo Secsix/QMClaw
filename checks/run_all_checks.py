@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""把所有 DSL 自检脚本的输出 + 相关运行产物 **汇总到同一个地方**：仓库根的 `_checks/`。
+"""把所有 DSL 自检脚本的输出 + 相关运行产物 **汇总到同一个地方**：`_local/artifacts/checks/`（本机专属区，不入库）。
 
 目录结构（每次运行一个时间戳子目录）：
-    _checks/<ts>/
+    _local/artifacts/checks/<ts>/
         summary.json          每个自检脚本的 {name, exit_code, passed, failed, seconds}
         manifest.json         总索引：自检结果 + 归档产物清单(sha256) + 外部引用(DataVault/图/快照)
         checks/<name>.log     每个自检脚本的原始 stdout+stderr
@@ -18,7 +18,7 @@ DataVault 原始 hdf5、绘图 png、寄存器快照体积大且是活的源目�
 沙箱禁止 subprocess（CreatePipe 被拒），所以检查脚本用 runpy 在当前进程内跑并重定向 stdout。
 
 用法：
-    python checks/run_all_checks.py             # 18 套离线自检 + 归档
+    python checks/run_all_checks.py             # 24 套离线自检 + 归档
     python checks/run_all_checks.py --e2e      # 再加 3 套在线自检（需服务在跑）
     python checks/run_all_checks.py --only _p3_check
     python checks/run_all_checks.py --archive-only --window-min 600
@@ -37,7 +37,7 @@ from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # checks/ 目录（自检脚本与本文件同处）
 ROOT = os.path.dirname(HERE)                       # 仓库根
-OUT_ROOT = os.path.join(ROOT, "_checks")
+OUT_ROOT = os.path.join(ROOT, "_local", "artifacts", "checks")
 
 # 离线套件（不连真机 / 不需要服务）
 OFFLINE = [
@@ -53,11 +53,17 @@ OFFLINE = [
     "_derived_key_check.py",
     "_autorevert_check.py",
     "_autorevert_exec_check.py",
+    "_contrast_ep_check.py",
+    "_analysis_health_ep_check.py",
+    "_repo_boundary_check.py",
     "_d2_registry_offline_check.py",
     "_service_groups_check.py",
     "_web_proxy_check.py",
     "_docs_paths_check.py",
     "_repo_hygiene_check.py",
+    "_skills_boundary_check.py",
+    "_skills_endpoints_check.py",
+    "_layer_boundary_check.py",
     "_syntax_check.py",
 ]
 # 需要在跑的服务的套件
@@ -76,7 +82,9 @@ ARTIFACT_SOURCES = {
 }
 # 体积大 / 活的源目录：只在 manifest 里记路径
 EXTERNAL_SOURCES = {
-    "datavault": "D:/DataVault/LQHL.dir/test.dir/20251103_LD_SQ.dir",
+    # 真机数据源目录（会话语义）：由环境变量给，不同机器不同，不写死。
+    # 未配置时该条目在 manifest 里记 "(未配置)"，不影响任何自检结果。
+    "datavault": os.environ.get("QMCLAW_DATA_VAULT_DIR", ""),
     "plots": os.path.join(ROOT, "web", "public", "plots"),
     "reg_snapshots": os.path.join(ROOT, "reg_snapshots"),
 }
@@ -104,7 +112,7 @@ def run_one(name: str, outdir: str) -> dict:
         # 上游 .gitignore 排除的脚本（例如 _qwf_gen_goal_check.py）没有入库。
         # 记 SKIP 而不是 FAIL / 崩溃：整套自检不该被一个缺失文件带崩，
         # 理由写进 summary.json 与日志，便于按需补齐。
-        reason = "脚本未入库（被 .gitignore 排除；见本地私有文档 docs/BACKLOG.md）"
+        reason = "脚本未入库（被 .gitignore 排除；见本地私有文档 _local/docs/BACKLOG.md）"
         text = f"[SKIP] {name} 未执行：{reason}\n"
         log_name = name.replace(".py", "") + ".log"
         with open(os.path.join(outdir, log_name), "w", encoding="utf-8") as f:
@@ -193,6 +201,10 @@ def collect_artifacts(outdir: str, since_ts: float) -> list:
 def external_index() -> dict:
     out = {}
     for key, path in EXTERNAL_SOURCES.items():
+        if not path:
+            # 未配置的外部源（如真机 DataVault 目录）不写空路径，只标状态
+            out[key] = {"path": "(未配置)", "exists": False}
+            continue
         entry = {"path": path, "exists": os.path.isdir(path)}
         if entry["exists"]:
             try:
@@ -278,7 +290,7 @@ def main() -> int:
     print(f"总索引:   {mpath}")
     n_skip = sum(1 for r in results if r.get("status") == "skip")
     if n_skip:
-        print(f"跳过:     {n_skip} 项（缺失上游环境产物，详见各自日志与本地私有文档 docs/BACKLOG.md）")
+        print(f"跳过:     {n_skip} 项（缺失上游环境产物，详见各自日志与本地私有文档 _local/docs/BACKLOG.md）")
     return 0 if all(r["exit_code"] == 0 for r in results) else 1
 
 

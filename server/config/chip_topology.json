@@ -1,0 +1,10 @@
+{
+  "_comment": "四芯片拓扑人工校正。只在展示层覆盖 registry 推导结果，不修改 live registry。键名必须用 qubits / remove_qubits / edges / cols / rows / label；写成 add / remove 之类会静默无效（chip_registry.py:290-362 只认这几个键）。",
+  "chips": [
+    {
+      "family": "ru",
+      "remove_qubits": ["q21ru7"],
+      "_why": "q21ru7 在 registry 的 dirs 表里有 3 个同名目录，解析为 col=21/row=7，与 ru 其余比特（col 1-12）无任何边相连，判定为登记笔误（用户 2026-12-10 确认删除）"
+    }
+  ]
+}

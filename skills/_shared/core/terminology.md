@@ -24,7 +24,7 @@ Consistent terminology for QMClaw skills.
 | **Pi/2** | π/2 Pulse | 90° rotation pulse |
 | **MCP** | Model Context Protocol | Tool calling protocol |
 | **RAG** | Retrieval Augmented Generation | Knowledge retrieval method |
-| **L1/L2/L3** | Layer 1/2/3 | QMClaw decision layers |
+| **Tier 1/2/3** | 状态机 / 模板库 / 大模型生成 | QMClaw three decision tiers (旧称 L1/L2/L3) |
 
 ## Chinese-English Mapping
 

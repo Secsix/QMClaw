@@ -10,12 +10,16 @@
 阶段定位（BACKLOG O5 / 设计稿 §13 P4）：
 
 * **结构与判据层：可跑** —— 本模块 + pair 结构表 + 三条 pair 判据；
-* **执行层：留 HOLD** —— 厂商 CZ 能力在 ``lqms.measure.tuners.cz_nodes.DCZTuner``
-  的类方法上，而 DSL 表达不了「2 比特 + 1 耦合器」这一拓扑
-  （``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor.dsl_support = false``）。
-  因此 Router 对 pair 的任何 accept / ask_llm 一律改判 ``hold`` + ``dsl_gap``，
-  **绝不假装可执行**；等上游仓（``Secsix/OpenQWF``）补上耦合器表达后，把
-  ``execution_capability()`` 的判定接上即可放开。
+* **执行层：已解锁** —— DSL 侧已有耦合器表达（词表项 ``cz.dcz``，
+  ``requires_coupler=true``，coupler 是独立字段，IR/compile/backend/canvas 全链路贯通），
+  唯一真源 ``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor.dsl_support = true``。
+  厂商 ``DCZTuner`` 的其余类方法（``sweep_sq_phase`` / ``run_xeb`` …）没有一一对应的词表项，
+  执行层用**同一个 ``cz.dcz`` 入口 + 边的 ``probe`` 参数**分阶段取证据
+  （见 ``config/state_machine.json`` 的 ``pair_edges[].action.probe``）。
+  解锁后 Router 对 pair 的判定**不再被改写成 hold**，原判定保留在
+  ``router_decision`` / ``router_branch``；若真源被改回 ``dsl_support=false``，
+  ``execution_capability()`` 会给出 ``executable=false``，服务端再把判定收成
+  ``hold`` + ``G4`` + ``needs_human``（不假装可执行）。
 
 纯函数、无 IO（除了读 json 结构表），可离线单测。
 """
@@ -24,10 +28,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from services.common.metrics import evaluate, load_criteria
+from services.common.metrics import evaluate, evaluate_frame_residual, load_criteria
 from services.common.state_machine import (
     SCOPE_PAIR,
     evidence_provenance,
+    load_state_machine,
     machine_for_scope,
     state_version,
     ttl_for,
@@ -66,24 +71,24 @@ PAIR_NEXT_ACTION = {
 #: 每类 pair 证据由哪个厂商动作产出（评审时"缺什么、该跑什么"直接查这张表）
 PAIR_EVIDENCE_SOURCES: Dict[str, Dict[str, Any]] = {
     "zpa_point": {
-        "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q"],
-        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*",
+        "produced_by": ["cz.initialize_gate", "cz.find_zpa_c_half_cycle", "cz.find_zpa_q", "cz.dcz"],
+        "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧 cz.dcz(probe=zpa) 可直接给出（扫耦合器相位旋钮实测条件相位曲线后拟合工作点）",
     },
     "cphase": {
-        "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase"],
-        "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）",
+        "produced_by": ["cz.sweep_sq_phase", "cz.swap11to20_sq_phase", "cz.dcz"],
+        "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）；模拟侧 cz.dcz(probe=phase) 直接给出 cphase",
     },
     "frame_residual_rad": {
-        "produced_by": ["cz.sq_phase_xeb", "cz.run_xeb"],
-        "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径",
+        "produced_by": ["cz.sq_phase_xeb", "cz.run_xeb", "cz.dcz"],
+        "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径；模拟侧 cz.dcz(probe=frame) 给出 frame_residual_rad",
     },
     "cz_leakage": {
-        "produced_by": ["cz.interaction", "cz.swap11to20"],
-        "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage",
+        "produced_by": ["cz.interaction", "cz.swap11to20", "cz.dcz"],
+        "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage；模拟侧 cz.dcz(probe=leakage) 给出 cz_leakage",
     },
     "cz_gate_fidelity": {
-        "produced_by": ["cz.run_xeb", "cz.sq_phase_xeb"],
-        "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分",
+        "produced_by": ["cz.run_xeb", "cz.sq_phase_xeb", "cz.dcz"],
+        "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分；模拟侧 cz.dcz(probe=fidelity) 给出同轮 reference 扣减后的 F_avg",
     },
 }
 
@@ -113,6 +118,28 @@ PAIR_METRIC_KEYS: Dict[str, str] = {
     "leakage": "cz_leakage",
     "cz_gate_fidelity": "cz_gate_fidelity",
     "cz_fidelity": "cz_gate_fidelity",
+    # P1 起：cz.dcz probe=fidelity 的同轮 reference 扣减口径
+    # （cz_gate_fidelity_avg = F_avg，是判据 metrics.cz_gate_fidelity 认的那一个）
+    "cz_gate_fidelity_avg": "cz_gate_fidelity",
+    "cz_fidelity_refsub": "cz_gate_fidelity",
+}
+
+#: 多个 metric 映射到同一个证据键时的优先级（大者优先）。
+#:
+#: 同轮 reference 扣减过的口径（refsub / avg）比裸 parity 推出来的 cz_fidelity 可信：
+#: 后者把整条链路的共同误差也算进了门本身。同优先级时仍按"后完成的 run 覆盖"处理。
+PAIR_METRIC_PRIORITY: Dict[str, int] = {
+    "cphase": 30,
+    "cphase_rad": 20,
+    "cz_cphase": 10,
+    "frame_residual_rad": 30,
+    "cz_frame_residual": 20,
+    "cz_leakage": 30,
+    "leakage": 20,
+    "cz_gate_fidelity_avg": 30,
+    "cz_fidelity_refsub": 25,
+    "cz_gate_fidelity": 20,
+    "cz_fidelity": 10,
 }
 
 #: 厂商 CZ 动作名（用于从台账识别"这条记录是 CZ 的"）
@@ -134,6 +161,8 @@ PAIR_FUNCTIONS = (
     "zpa_q_czecho",
     "zpa_c_czecho",
     "gate_time_czecho",
+    # DSL 词表项 cz.dcz（分探针跑 phase / frame / leakage / fidelity）
+    "dcz",
 )
 
 #: 哪些 CZ 动作能证明"工作点已找到"
@@ -271,32 +300,33 @@ def _number(value: Any) -> Optional[float]:
     return None
 
 
-def derive_pair_state(
-    evidence: Optional[Dict[str, Any]] = None,
-    criteria: Optional[Dict[str, Any]] = None,
-    prerequisites: Optional[Dict[str, Any]] = None,
+def _prereq_ready(prerequisites: Optional[Dict[str, Any]]) -> bool:
+    """前置是否齐备（没给前置信息时按"齐备"处理，与 legacy 一致）。"""
+    if isinstance(prerequisites, dict):
+        return bool(prerequisites.get("satisfied"))
+    return True
+
+
+def _prereq_reasons(prerequisites: Optional[Dict[str, Any]]) -> List[str]:
+    """前置说明（reasons 的第一条）。"""
+    if not isinstance(prerequisites, dict):
+        return []
+    if _prereq_ready(prerequisites):
+        return ["前置齐备：%s" % prerequisites.get("reason")]
+    return ["前置未齐备：%s" % prerequisites.get("reason")]
+
+
+def _pair_evidence_eval(
+    evidence: Dict[str, Any],
+    criteria: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """由证据推导 pair 当前状态（设计稿 §8.2 的六态链）。
+    """把 pair 证据求值成「判据结论 + 提示文案 + metrics」。
 
-    ``evidence`` 可用键：``zpa_point``(bool) / ``cphase``(rad) /
-    ``frame_residual_rad``(rad) / ``cz_leakage``(ratio) / ``cz_gate_fidelity``(ratio)。
-
-    前置未齐备（``prerequisites.satisfied == False``）时状态**封顶在 pair_ready**：
-    单比特都没到 amp_calibrated，CZ 的任何结论都不可信（设计稿的 pair--degrade 边）。
+    **legacy 与声明式引擎共用这一份**：判据口径（走 lab_criteria.json）、
+    reasons 文案、metrics 的键与形状只有一处实现，两条路径不会漂移。
     """
-    evidence = dict(evidence or {})
-    criteria = criteria or load_criteria()
-
     reasons: List[str] = []
     metrics: Dict[str, Any] = {}
-
-    ready = True
-    if isinstance(prerequisites, dict):
-        ready = bool(prerequisites.get("satisfied"))
-        if ready:
-            reasons.append("前置齐备：%s" % prerequisites.get("reason"))
-        else:
-            reasons.append("前置未齐备：%s" % prerequisites.get("reason"))
 
     zpa_ok = _flag(evidence, "zpa_point")
     if zpa_ok:
@@ -323,20 +353,11 @@ def derive_pair_state(
     frame_value = _number(evidence.get("frame_residual_rad"))
     frame_eval = None
     if frame_value is not None:
-        tolerance = float(
-            ((criteria.get("metrics") or {}).get("cphase") or {}).get("tolerance_rad") or 0.05
-        )
-        frame_ok_value = abs(frame_value) <= tolerance
-        frame_eval = {
-            "ok": frame_ok_value,
-            "verdict": "corrected" if frame_ok_value else "uncorrected",
-            "residual_rad": abs(frame_value),
-            "tolerance_rad": tolerance,
-        }
+        frame_eval = evaluate_frame_residual(frame_value, criteria)
         metrics["frame_residual_rad"] = frame_eval
         reasons.append(
             "frame_residual_rad=%.4f rad（容差 %.4f，%s）"
-            % (abs(frame_value), tolerance, frame_eval["verdict"])
+            % (frame_eval["residual_rad"], frame_eval["tolerance_rad"], frame_eval["verdict"])
         )
     leak_eval = _eval("cz_leakage", "cz_leakage")
     if leak_eval is not None:
@@ -345,10 +366,50 @@ def derive_pair_state(
     if fid_eval is not None:
         reasons.append("cz_gate_fidelity=%.4f（%s）" % (float(_number(evidence.get("cz_gate_fidelity")) or 0.0), fid_eval["verdict"]))
 
-    phase_ok = bool(zpa_ok and cphase_eval and cphase_eval["ok"])
-    frame_ok = bool(phase_ok and frame_eval and frame_eval["ok"])
-    leak_ok = bool(frame_ok and leak_eval and leak_eval["ok"])
-    verified_ok = bool(leak_ok and fid_eval and fid_eval["ok"])
+    return {
+        "reasons": reasons,
+        "metrics": metrics,
+        "zpa_ok": zpa_ok,
+        "cphase": cphase_eval,
+        "frame": frame_eval,
+        "leakage": leak_eval,
+        "fidelity": fid_eval,
+    }
+
+
+def derive_pair_state(
+    evidence: Optional[Dict[str, Any]] = None,
+    criteria: Optional[Dict[str, Any]] = None,
+    prerequisites: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """由证据推导 pair 当前状态（设计稿 §8.2 的六态链，**legacy 引擎**）。
+
+    ``evidence`` 可用键：``zpa_point``(bool) / ``cphase``(rad) /
+    ``frame_residual_rad``(rad) / ``cz_leakage``(ratio) / ``cz_gate_fidelity``(ratio)。
+
+    前置未齐备（``prerequisites.satisfied == False``）时状态**封顶在 pair_ready**：
+    单比特都没到 amp_calibrated，CZ 的任何结论都不可信（设计稿的 pair--degrade 边）。
+
+    声明式版本见 :func:`derive_pair_state_declarative`（两者结果必须逐条一致）。
+    """
+    evidence = dict(evidence or {})
+    criteria = criteria or load_criteria()
+
+    ev = _pair_evidence_eval(evidence, criteria)
+    reasons: List[str] = _prereq_reasons(prerequisites)
+    reasons.extend(ev["reasons"])
+    ready = _prereq_ready(prerequisites)
+
+    zpa_ok = bool(ev["zpa_ok"])
+    cphase_ok = bool(ev["cphase"] and ev["cphase"]["ok"])
+    frame_ok = bool(ev["frame"] and ev["frame"]["ok"])
+    leak_ok = bool(ev["leakage"] and ev["leakage"]["ok"])
+    fid_ok = bool(ev["fidelity"] and ev["fidelity"]["ok"])
+
+    phase_ok = bool(zpa_ok and cphase_ok)
+    frame_ok = bool(phase_ok and frame_ok)
+    leak_ok = bool(frame_ok and leak_ok)
+    verified_ok = bool(leak_ok and fid_ok)
 
     if verified_ok:
         state = "gate_verified"
@@ -385,7 +446,91 @@ def derive_pair_state(
             {"key": key, **dict(PAIR_EVIDENCE_SOURCES.get(key, {}))} for key in missing
         ],
         "next_action": PAIR_NEXT_ACTION[state],
-        "metrics": metrics,
+        "metrics": ev["metrics"],
+        "criteria_version": criteria.get("version"),
+        "prerequisites": prerequisites,
+        "ready": ready,
+    }
+
+
+def derive_pair_state_declarative(
+    evidence: Optional[Dict[str, Any]] = None,
+    criteria: Optional[Dict[str, Any]] = None,
+    prerequisites: Optional[Dict[str, Any]] = None,
+    machine: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """由证据推导 pair 当前状态（**声明式引擎**，config 驱动）。
+
+    与 :func:`derive_pair_state`（legacy）**字段集与语义完全一致**，
+    差别只在「选哪个状态」这一步：
+
+    * legacy：Python 里手写的链式递进；
+    * 声明式：``state_machine.json`` 的 ``pair_states[*].when`` 表达式
+      （累积式写法，复刻同一条链）。
+
+    reasons / metrics / missing / next_action 走同一份实现（见
+    :func:`_pair_evidence_eval`），所以两条路径逐条可比 ——
+    ``tests/test_pair_state_expr_parity.py`` 守着这条线。
+    """
+    from services.common import state_expr
+
+    evidence = dict(evidence or {})
+    criteria = criteria or load_criteria()
+    view = machine_for_scope(SCOPE_PAIR, machine or load_state_machine())
+    states = view.get("states") or {}
+
+    ev = _pair_evidence_eval(evidence, criteria)
+    reasons: List[str] = _prereq_reasons(prerequisites)
+    reasons.extend(ev["reasons"])
+    ready = _prereq_ready(prerequisites)
+
+    # state_expr.flag 不认 "found" 这类字符串真值（legacy 的 _flag 认）⇒ 先归一成 bool
+    norm = dict(evidence)
+    if "zpa_point" in norm:
+        norm["zpa_point"] = _flag(evidence, "zpa_point")
+
+    derived = state_expr.derive_state_declarative(
+        states,
+        norm,
+        criteria,
+        scope=SCOPE_PAIR,
+        require_when=True,
+    )
+    state = str(derived.get("state") or "pair_ready")
+
+    if not ready:
+        if state != "pair_ready":
+            reasons.append(
+                "前置退化 → 结论封顶在 pair_ready（本来满足到 %s，但单比特前置已掉档）" % state
+            )
+        state = "pair_ready"
+
+    missing_map = view.get("missing_by_state") or {}
+    if state in missing_map:
+        missing = list(missing_map.get(state) or [])
+    else:
+        missing = list(PAIR_MISSING_FOR_STATE.get(state) or [])
+    if state == "pair_ready" and not ready:
+        missing = ["prerequisites"] + missing
+
+    sources = view.get("evidence_sources") or {}
+    definition = states.get(state) or {}
+
+    def _source(key: str) -> Dict[str, Any]:
+        if key in sources:
+            return dict(sources.get(key) or {})
+        return dict(PAIR_EVIDENCE_SOURCES.get(key, {}))
+
+    return {
+        "scope": SCOPE_PAIR,
+        "state": state,
+        "state_index": int(definition.get("index", PAIR_STATE_INDEX.get(state, 0))),
+        "description": str(definition.get("description") or PAIR_STATE_DESCRIPTIONS.get(state, "")),
+        "reasons": reasons,
+        "missing": missing,
+        "missing_detail": [{"key": key, **_source(key)} for key in missing],
+        "next_action": str(definition.get("next_action") or PAIR_NEXT_ACTION.get(state, "")),
+        "metrics": ev["metrics"],
         "criteria_version": criteria.get("version"),
         "prerequisites": prerequisites,
         "ready": ready,
@@ -457,7 +602,9 @@ def execution_capability(criteria: Optional[Dict[str, Any]] = None) -> Dict[str,
     """pair（CZ）动作当前能不能落进 DSL 执行。
 
     真源是 ``config/lab_criteria.json`` → ``capabilities.two_qubit_vendor``：
-    ``dsl_support = false`` 表示 DSL 的 qubits 列表描述不了耦合器，执行层必须 HOLD。
+    ``dsl_support = false`` 表示 DSL 表达不了「2 比特 + 1 耦合器」，执行层必须 HOLD；
+    ``dsl_support = true`` 时执行层解锁（词表项 ``cz.dcz`` 带 coupler 字段），
+    ``executable = true``、``blocked_by = []``。
     """
     criteria = criteria or load_criteria()
     caps = (criteria.get("capabilities") or {}).get("two_qubit_vendor") or {}
@@ -528,6 +675,7 @@ def evidence_from_pair_records(
     wanted = {str(q) for q in (qubits or [])}
     evidence: Dict[str, Any] = {}
     sources: Dict[str, Any] = {}
+    evidence_priority: Dict[str, int] = {}
     considered = 0
     ignored = 0
     ignored_runs: List[str] = []
@@ -567,8 +715,18 @@ def evidence_from_pair_records(
             number = _number(value)
             if number is None:
                 continue
+            # 同一个证据键可能由多个 metric 口径给出（如 cz_gate_fidelity_avg 与
+            # cz_fidelity）：按 PAIR_METRIC_PRIORITY 取更可信的那个；同优先级时
+            # 仍是"后完成的 run 覆盖"。
+            priority = PAIR_METRIC_PRIORITY.get(str(key), 0)
+            current = evidence_priority.get(mapped)
+            if current is not None and priority < current:
+                continue
             evidence[mapped] = number
-            sources[mapped] = dict(source)
+            evidence_priority[mapped] = priority
+            entry_source = dict(source)
+            entry_source["metric"] = str(key)
+            sources[mapped] = entry_source
         if set(fns) & set(ZPA_FUNCTIONS):
             evidence["zpa_point"] = True
             sources["zpa_point"] = dict(source)

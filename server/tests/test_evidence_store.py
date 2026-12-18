@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import unittest
 
+from tests.tempdirs import TemporaryDirectory
 from services.common.evidence_store import (
     DEFAULT_SOURCE,
     DEFAULT_TTL_S,
@@ -27,7 +27,7 @@ NOW = 1_800_000_000.0
 
 class TempStoreCase(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="qmclaw-evidence-test-")
+        self._tmp = TemporaryDirectory(prefix="qmclaw-evidence-test-")
         self.addCleanup(self._tmp.cleanup)
         self.dir = self._tmp.name
         self.path = os.path.join(self.dir, STORE_FILENAME)

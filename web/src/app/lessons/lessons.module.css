@@ -1,0 +1,204 @@
+/* 教程索引页的卡片样式。
+ * 只在 /lessons 路由导入，就近维护（不新建全局 css，不改 layout.tsx）。
+ * 颜色一律取 var(--qm-*) 设计令牌，深/浅色主题零改动。
+ */
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--qm-bg, #0f172a);
+  color: var(--qm-text, #e2e8f0);
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+.topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.9rem;
+  border-bottom: 1px solid var(--qm-border, #334155);
+  background: var(--qm-panel, #1e293b);
+  font-size: 0.8rem;
+}
+
+.backLink {
+  color: var(--qm-accent, #38bdf8);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.backLink:hover {
+  text-decoration: underline;
+}
+
+.topbarNote {
+  color: var(--qm-text-mute, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.main {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+  box-sizing: border-box;
+}
+
+.kicker {
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--qm-text-mute, #64748b);
+  margin: 0 0 0.35rem;
+}
+
+.title {
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin: 0 0 0.5rem;
+}
+
+.subtitle {
+  font-size: 0.85rem;
+  line-height: 1.65;
+  color: var(--qm-text-dim, #94a3b8);
+  margin: 0 0 0.35rem;
+  max-width: 62ch;
+}
+
+.notice {
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--qm-text-mute, #64748b);
+  margin: 0 0 1.75rem;
+  padding: 0.5rem 0.7rem;
+  border-left: 2px solid var(--qm-border-strong, #475569);
+  background: var(--qm-panel-2, #334155);
+}
+
+.notice code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 1rem 1.1rem;
+  background: var(--qm-panel, #1e293b);
+  border: 1px solid var(--qm-border, #334155);
+  box-shadow: var(--qm-shadow, 0 2px 10px rgba(0, 0, 0, 0.45));
+}
+
+.cardComing {
+  opacity: 0.62;
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  justify-content: space-between;
+}
+
+.cardTitle {
+  font-size: 0.95rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.statusOpen,
+.statusComing {
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.statusOpen {
+  color: var(--qm-ok, #22c55e);
+}
+
+.statusComing {
+  color: var(--qm-text-mute, #64748b);
+}
+
+.cardBlurb {
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--qm-text-dim, #94a3b8);
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tag {
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.42rem;
+  color: var(--qm-text-dim, #94a3b8);
+  background: var(--qm-panel-2, #334155);
+  border: 1px solid var(--qm-border, #334155);
+}
+
+.enter {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 0.3rem 0.7rem;
+  color: var(--qm-bg, #0f172a);
+  background: var(--qm-accent, #38bdf8);
+  border: 1px solid var(--qm-accent, #38bdf8);
+  text-decoration: none;
+}
+
+.enter:hover {
+  filter: brightness(1.08);
+}
+
+.disabled {
+  align-self: flex-start;
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 0.3rem 0.7rem;
+  color: var(--qm-text-mute, #64748b);
+  background: transparent;
+  border: 1px dashed var(--qm-border-strong, #475569);
+  cursor: not-allowed;
+}
+
+.foot {
+  margin-top: 2rem;
+  font-size: 0.72rem;
+  line-height: 1.7;
+  color: var(--qm-text-mute, #64748b);
+}

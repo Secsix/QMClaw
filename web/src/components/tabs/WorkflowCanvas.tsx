@@ -14,7 +14,7 @@ import NodeSearch from '../canvas/controls/NodeSearch';
 import DebugToolbar from '../canvas/controls/DebugToolbar';
 import QwfInfoPanel from '../panels/QwfInfoPanel';
 import { useWorkflowStore } from '../../store/workflowStore';
-import { useAutoLayout } from '../../store/useAutoLayout';
+import { useAutoLayout, type CanvasOrientation } from '../../store/useAutoLayout';
 import { useModelStore } from '../../store/modelStore';
 import { api } from '../../lib/api';
 import { toBackendCanvas, fromBackendCanvas, contextFromNodes } from '../../lib/qwfBridge';
@@ -27,7 +27,15 @@ export default function WorkflowCanvas({ onLog }: Props) {
   const [configNodeId, setConfigNodeId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showQwfInfo, setShowQwfInfo] = useState(false);
+  // t8：模板库画布排布方向（第一个运行画布 QwfRunFlow 有自己的独立开关，互不影响）
+  const [orientation, setOrientation] = useState<CanvasOrientation>('vertical');
   const { computeLayout } = useAutoLayout();
+
+  const applyOrientation = useCallback((next: CanvasOrientation) => {
+    setOrientation(next);
+    computeLayout(next);
+    onLog(`📐 模板库画布已切换为${next === 'horizontal' ? '横向' : '纵向'}排布`);
+  }, [computeLayout, onLog]);
 
   // Store state
   const nodes = useWorkflowStore((state) => state.nodes);
@@ -784,8 +792,8 @@ export default function WorkflowCanvas({ onLog }: Props) {
           onUndo={() => {}}
           onRedo={() => {}}
           onAutoLayout={() => {
-            computeLayout();
-            onLog("📐 Auto layout applied");
+            computeLayout(orientation);
+            onLog(`📐 Auto layout applied (${orientation === 'horizontal' ? '横向' : '纵向'})`);
           }}
           onToggleSearch={() => setShowSearch(!showSearch)}
           onExport={handleExport}
@@ -794,6 +802,40 @@ export default function WorkflowCanvas({ onLog }: Props) {
           onToggleQwfInfo={() => setShowQwfInfo(!showQwfInfo)}
           onLog={onLog}
         />
+      </div>
+
+      {/* t8：模板库画布排布切换（横向 / 纵向），只作用于本画布节点坐标 */}
+      <div style={{
+        position: 'absolute',
+        top: '16px',
+        right: '16px',
+        zIndex: 100,
+        display: 'flex',
+        gap: '4px',
+        padding: '3px',
+        background: 'rgba(15,23,42,0.9)',
+        border: '1px solid #1e293b',
+        borderRadius: '6px',
+      }}>
+        {(['horizontal', 'vertical'] as CanvasOrientation[]).map((value) => (
+          <button
+            key={value}
+            onClick={() => applyOrientation(value)}
+            aria-pressed={orientation === value}
+            title={value === 'horizontal' ? '节点从左到右分层' : '节点从上到下分层'}
+            style={{
+              padding: '4px 9px',
+              fontSize: '11px',
+              cursor: 'pointer',
+              borderRadius: '4px',
+              border: `1px solid ${orientation === value ? '#38bdf8' : '#1e293b'}`,
+              background: orientation === value ? 'rgba(56,189,248,0.16)' : 'transparent',
+              color: orientation === value ? '#7dd3fc' : '#64748b',
+            }}
+          >
+            {value === 'horizontal' ? '↔ 横向' : '↕ 纵向'}
+          </button>
+        ))}
       </div>
 
       {/* Canvas */}

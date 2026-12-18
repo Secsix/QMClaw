@@ -3,6 +3,11 @@
 import { useState, useEffect } from "react";
 import { api } from "../../lib/api";
 import { normalizeStoredWorkflow } from "../../lib/qwfBridge";
+import {
+  NODE_TYPE_ORDER,
+  nodeMeta,
+  OP_TO_NODE_TYPE as SHARED_OP_TO_NODE_TYPE,
+} from "../../lib/workflowNodeStyle";
 import useViewport from "../../hooks/useViewport";
 
 export interface StoredWorkflow {
@@ -27,39 +32,12 @@ interface Props {
   onCreateNew: (name: string, description?: string) => void;
 }
 
-const NODE_TYPE_ICONS: Record<string, string> = {
-  experiment: "🔬",
-  quality_gate: "✅",
-  decision: "🧠",
-  analyze: "📊",
-  adjust_params: "⚙️",
-  image_analysis: "🖼",
-  image_classification: "🧠",
-  notify: "📢",
-  code: "🐍",
-  print: "📝",
-  while: "🔄",
-  parallel: "⚡",
-  context: "📦",
-  contrast: "🎯",
-  llm: "💬",
-  dsl_unknown: "🧱",
-};
+// 图标与 op→类型映射统一来自共享模块（唯一权威源）
+const NODE_TYPE_ICONS: Record<string, string> = Object.fromEntries(
+  NODE_TYPE_ORDER.map((t) => [t, nodeMeta(t).icon]),
+);
 
-/** `.qwf` 的 op → 画布节点类型（列表页只拿到 op 种类时用它出图标）。 */
-const OP_TO_NODE_TYPE: Record<string, string> = {
-  measure: "experiment",
-  analyze: "analyze",
-  assert: "quality_gate",
-  read: "contrast",
-  say: "print",
-  let: "context",
-  apply: "adjust_params",
-  decide: "decision",
-  ask: "llm",
-  notify: "notify",
-  code: "code",
-};
+const OP_TO_NODE_TYPE = SHARED_OP_TO_NODE_TYPE;
 
 const CARD_COLORS = [
   { border: "#3b82f6", bg: "linear-gradient(135deg, #1e3a5f 0%, #0f172a 100%)" },
@@ -93,15 +71,16 @@ export default function WorkflowListView({ onSelectWorkflow, onCreateNew }: Prop
       const wfs = await api.listSavedWorkflows() as StoredWorkflow[];
       setWorkflows(wfs);
 
+      // 14 个模板逐个 await stats = 14 次串行 RTT；后端已加缓存，并发取即可。
       const statsMap: Record<string, { totalRuns: number; completedRuns: number; avgDuration: number }> = {};
-      for (const wf of wfs) {
+      await Promise.all(wfs.map(async (wf) => {
         try {
           const s = await api.getWorkflowStats(wf.id) as { totalRuns: number; completedRuns: number; avgDuration: number };
           statsMap[wf.id] = s;
         } catch {
           statsMap[wf.id] = { totalRuns: 0, completedRuns: 0, avgDuration: 0 };
         }
-      }
+      }));
       setStats(statsMap);
     } catch (err) {
       console.error("Failed to load workflows:", err);
@@ -121,6 +100,49 @@ export default function WorkflowListView({ onSelectWorkflow, onCreateNew }: Prop
       console.error("Failed to delete workflow:", err);
     } finally {
       setDeleting(null);
+    }
+  }
+
+  /**
+   * t5「应用到新比特」：来源 run 收纳的模板里固定 qubit 已抽成 {{qubit}}，
+   * 这里填目标比特→替换占位符→另存为新草稿（不覆盖模板本身）。
+   */
+  async function handleApplyToQubit(e: React.MouseEvent, workflow: StoredWorkflow) {
+    e.stopPropagation();
+    const sourceRunId = (workflow.tags || []).find(t => typeof t === "string" && t.startsWith("run:"))
+      ?.slice(4) ?? "";
+    const target = typeof window !== "undefined"
+      ? window.prompt(`给模板「${workflow.title || workflow.name}」指定目标比特：`, "q2ld3")
+      : null;
+    if (!target || !target.trim()) return;
+    const qubit = target.trim();
+    try {
+      const payload = await api.getWorkflow(workflow.id);
+      const full = normalizeStoredWorkflow(payload as any, workflow.id);
+      const replace = (v: unknown): unknown => {
+        if (typeof v === "string") return v.split("{{qubit}}").join(qubit);
+        if (Array.isArray(v)) return v.map(replace);
+        if (v && typeof v === "object") {
+          const out: Record<string, unknown> = {};
+          Object.entries(v as Record<string, unknown>).forEach(([k, val]) => { out[k] = replace(val); });
+          return out;
+        }
+        return v;
+      };
+      const meta: Record<string, unknown> = { ...(full.workflow.meta as Record<string, unknown> || {}), name: `${workflow.title || workflow.name} · ${qubit}` };
+      delete meta.sourceRunId;
+      await api.saveWorkflow({
+        name: `${workflow.title || workflow.name} · ${qubit}`,
+        nodes: replace(full.canvas.nodes) as any,
+        edges: replace(full.canvas.edges) as any,
+        workflow: replace({ ...full.workflow, meta }) as Record<string, unknown>,
+        context: replace(full.canvas.context || {}) as Record<string, string>,
+        baseIr: full.ir,
+      });
+      await loadWorkflows();
+    } catch (err) {
+      console.error("Failed to apply template to qubit:", err);
+      alert("应用到新比特失败（详见控制台），模板未被改动。");
     }
   }
 
@@ -499,6 +521,29 @@ export default function WorkflowListView({ onSelectWorkflow, onCreateNew }: Prop
                     <span>{wf.nodeCount ?? wf.nodes?.length ?? 0}</span>
                   </div>
                 </div>
+
+                {/* t5：来源 run 审计 + 换比特复用入口 */}
+                {Array.isArray(wf.tags) && wf.tags.some(t => typeof t === "string" && (t === "run-template" || t.startsWith("run:"))) && (
+                  <div style={{
+                    display: "flex", justifyContent: "space-between", alignItems: "center",
+                    paddingTop: "4px", borderTop: "1px solid #1e293b", gap: "6px",
+                  }}>
+                    <span style={{ fontSize: "9px", color: "#38bdf8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      title="由成功且达标的历史运行收纳而来">
+                      📦 来源 run {(wf.tags as string[]).find(t => t.startsWith("run:"))?.slice(4) || "—"}
+                    </span>
+                    <button
+                      onClick={(e) => handleApplyToQubit(e, wf)}
+                      style={{
+                        flexShrink: 0, padding: "2px 6px", fontSize: "9px", cursor: "pointer",
+                        background: "transparent", border: "1px solid #38bdf8", borderRadius: "3px", color: "#38bdf8",
+                      }}
+                      title="替换 {{qubit}} 占位符为新比特，另存为草稿（不改模板）"
+                    >
+                      🔁 应用到新比特
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

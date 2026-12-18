@@ -261,9 +261,15 @@ def _build_request(data: Dict[str, Any]) -> QiskitRequest:
 
 
 def _plot_payload(outcome: Any, req: QiskitRequest, spec: Any) -> Dict[str, Any]:
-    """转成和 `_generate_simulation_plot` 一致的绘图数据。"""
+    """转成和 `_generate_simulation_plot` 一致的绘图数据。
+
+    多曲线 / 类别刻度 / 散点分组这三个字段是后加的：
+    以前一个实验只能画「一条线 / 一片同色散点」，所以 s21_dis 的两条腔曲线
+    只剩一条、allxy 的序列名只能塞进 extra、iqraw 的两簇看不出分群。
+    字段为空时不下发，绘图侧按老协议走（单曲线 / 数值 x 轴）。
+    """
     title = f"{req.qubit or 'unknown'}: {req.experiment} (qiskit 模拟)"
-    return {
+    payload: Dict[str, Any] = {
         "type": outcome.plot_type,
         "x": [float(v) for v in outcome.x],
         "y": [float(v) for v in outcome.y],
@@ -272,6 +278,32 @@ def _plot_payload(outcome: Any, req: QiskitRequest, spec: Any) -> Dict[str, Any]
         "title": title,
         "grid": True,
     }
+
+    labels = [str(v) for v in (getattr(outcome, "labels", None) or [])]
+    if labels:
+        payload["labels"] = labels
+
+    series: list[Dict[str, Any]] = []
+    for item in (getattr(outcome, "series", None) or []):
+        if not isinstance(item, dict):
+            continue
+        xs = [float(v) for v in (item.get("x") or [])]
+        ys = [float(v) for v in (item.get("y") or [])]
+        if not xs or not ys:
+            continue
+        series.append({
+            "label": str(item.get("label") or ""),
+            "x": xs,
+            "y": ys,
+        })
+    if series:
+        payload["series"] = series
+
+    groups = [str(v) for v in (getattr(outcome, "groups", None) or [])]
+    if groups:
+        payload["groups"] = groups
+
+    return payload
 
 
 def _run_circuit(data: Dict[str, Any], shots: int, seed: int) -> Dict[str, Any]:

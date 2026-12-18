@@ -12,7 +12,10 @@
  *   GET  /api/quantum/jobs                微服务作业列表（不含 result 明细）
  *   GET  /jobs                            老队列作业列表（含 stdout / plotPath）
  *   GET  /api/workflow-runs               工作流运行记录（含节点状态）
+ *   GET  /api/workflow-runs/:runId        单条运行记录详情
  *   GET  /api/workflows/:id               工作流存档（含 canvas 拓扑）
+ *   POST /api/quantum/qubit/registry      只读：某比特的完整 registry 树
+ *   GET  /api/lqcs/data/sessions|datasets 历史 DataVault hdf5 数据集（无 LabRAD 依赖）
  */
 
 export const CONTROL_API_BASE =
@@ -144,6 +147,22 @@ export interface QubitStateDetail {
   criteria_version?: string;
 }
 
+/**
+ * `POST /api/quantum/qubit/registry` 的返回（真源在 quantum_service:3003）。
+ * registry 是 dict，值可能是 str / 数字 / 嵌套 dict / `<unreadable:...>`。
+ * 只读快照：本对象在前端仅作副本展示与本地编辑预览，不写回真机。
+ */
+export interface QubitRegistryResponse {
+  name?: string;
+  /** 后端给的是分段数组（如 ["", "LQHL", "test", "20251103_LD_SQ"]），兼容历史字符串 */
+  session_path?: string | string[];
+  source?: string;
+  registry?: Record<string, unknown>;
+  /** 降级 / Not connected / 读失败时返回 */
+  error?: string;
+  fallback_message?: string;
+}
+
 export interface QubitState {
   success?: boolean;
   name: string;
@@ -269,6 +288,15 @@ export interface WorkflowRun {
   totalDuration?: number;
   context?: Record<string, unknown>;
   nodes?: RunNode[];
+  /** RunRecord 里记的 QWF 原文（真机编排器写的运行常常为空/null，要降级到 ir/statements）。 */
+  source?: string | null;
+  /** 结构化语句（source 缺失时的代码形态降级）。 */
+  statements?: unknown;
+  /** IR（再降级）。 */
+  ir?: unknown;
+  dryRun?: boolean;
+  backend?: string;
+  outcome?: string;
 }
 
 export interface CanvasNode {
@@ -306,10 +334,180 @@ export interface SavedWorkflow {
   nodeCount?: number;
 }
 
+// ── scope 摘要（状态图配置化 P1：一个芯片启用哪几张状态图）──────────────────
+
+/**
+ * 后端 `GET /api/quantum/qubit/scopes` 的一行。
+ * `enabled` 决定"要不要画这张图"，`reason` / `source` 说明为什么——
+ * 状态图会随芯片调控难点变化（可调比特才有 tunable，需要 DRAG 才有 pulse），
+ * 所以前端不硬编码有哪几张图，只照着后端启用的画。
+ */
+export interface ScopeSummary {
+  scope: string;
+  label?: string;
+  enabled: boolean;
+  reason?: string;
+  /** structure = 结构表默认；capabilities = 能力标签推导；override = 人工覆盖 */
+  source?: string;
+  enabled_by?: string[];
+  missing?: string[];
+  engine?: string;
+  prerequisite?: { scope?: string; state?: string };
+  states?: string[];
+  edge_count?: number;
+}
+
+export interface ScopesResponse {
+  success?: boolean;
+  structure_version?: string;
+  chip?: string;
+  capabilities?: Record<string, boolean> | string[];
+  capabilities_source?: string;
+  scopes?: ScopeSummary[];
+}
+
+// ── 双比特（pair）状态 ─────────────────────────────────────────────────────
+
+/** pair 状态表与单比特表同形（states / descriptions / next_action / evidence_sources）。 */
+export type PairStateTable = QubitStateTable;
+
+export interface PairPrerequisite {
+  required_state?: string;
+  required_state_index?: number;
+  satisfied?: boolean;
+  reason?: string;
+  shortfall?: string[];
+  per_qubit?: Array<{ qubit: string; state?: string; state_index?: number; ok?: boolean }>;
+}
+
+/**
+ * pair 状态里的状态体。
+ *
+ * 后端 `state` 是一个对象（`state` / `state_index` / `description` / `next_action` /
+ * `reasons` / `missing` / `metrics`），不是字符串；早期前端按字符串读，
+ * 所以状态图一直不亮。
+ */
+export interface PairStateDetail extends QubitStateDetail {
+  /** 两个比特是否都到了前置态（后端 state 体里的 `ready`）。 */
+  ready?: boolean;
+  /** 前置条件明细（后端在 state 体和顶层各放一份）。 */
+  prerequisites?: PairPrerequisite;
+}
+
+/** pair 状态（`/api/quantum/qubit/pair/state` 的返回）。 */
+export interface PairState extends QubitState {
+  state?: PairStateDetail;
+  /** 这一对的合成名字（`q0+q1`），与 `name` 同值。 */
+  pair?: string;
+  qubits?: string[];
+  coupler?: string | null;
+  prerequisites?: PairPrerequisite;
+  qubit_states?: Array<{ qubit: string; state?: string; description?: string }>;
+  drill_evidence?: DrillEvidence;
+  execution?: Record<string, unknown>;
+  error?: string;
+}
+
+// ── 控制台演示（单比特 → CZ）──────────────────────────────────────────────
+
+export interface DemoStage {
+  index?: number;
+  scope?: "qubit" | "pair";
+  title?: string;
+  qubits?: string[];
+  coupler?: string;
+  probe?: string | null;
+  evidence_key?: string | null;
+  target_state?: string;
+  status?: "pending" | "running" | "done" | "failed" | "skipped";
+  evidence?: Record<string, unknown>;
+  evidence_source?: string;
+  notes?: string[];
+  error?: string;
+  workflow_id?: string | null;
+  run_status?: string | null;
+  /** 本阶段产出的图像路径（相对 /plots/… 或绝对路径），模拟数据。 */
+  plot_path?: string | null;
+  /** 本阶段全部图像（复合剧本每段有多个实验，每张图一个节点）。 */
+  plot_paths?: string[];
+  /** 本阶段实跑拿到的数值指标（qiskit 模拟，不是台账实测）。 */
+  metrics?: Record<string, number>;
+  /** 本阶段 workfow 的节点执行摘要（`experiment×2／contrast×2／…`）。 */
+  node_digest?: string | null;
+  /**
+   * 这一次 workflow 运行的失败原文（基线 error）。
+   *
+   * 只写"运行未走完（failed）"看不出原因 —— 2026-12-01 演示里前两个节点就
+   * 失败、后面全 skip，报告里却没有一句报错，得把基线 error 带上来。
+   */
+  run_error?: string | null;
+  /**
+   * 本阶段跑完后的状态快照（比特状态 + pair 状态）。
+   *
+   * 有了它，状态图才是"看着一步步走"的，而不是最后才动一次。
+   */
+  state_after?: {
+    qubits?: Record<string, { state?: string; ok?: boolean; error?: string }>;
+    pair?: { state?: string; ok?: boolean; prerequisites?: PairPrerequisite; error?: string };
+    error?: string;
+  };
+  /** 本次运行换算不出 wanted_evidence 的键（缺就是缺，不补值）。 */
+  evidence_missing?: string[];
+  /** 本阶段降级（缺证据键 / 指标没出来）。 */
+  degraded?: boolean;
+  /** dryRun 流程图的合成指标（只作流程图/运行记录，不作状态机证据）。 */
+  workflow_metrics?: Record<string, number>;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface DemoJob {
+  job_id: string;
+  status?: "running" | "completed" | "completed_with_errors";
+  created_at?: string;
+  updated_at?: string;
+  params?: {
+    qubits?: string[];
+    coupler?: string;
+    mode?: string;
+    stages?: string;
+    ttl_s?: number;
+    /** 演练前是否清空演练证据通道（默认 true；只清演练通道，不碰台账）。 */
+    reset_before_run?: boolean;
+  };
+  plan_labels?: string[];
+  stages?: DemoStage[];
+  failed_stages?: number;
+  states?: {
+    qubits?: Record<string, { state?: string; ok?: boolean; error?: string }>;
+    pair?: { state?: string; ok?: boolean; prerequisites?: PairPrerequisite; error?: string };
+  };
+  report_path?: string | null;
+}
+
+export interface DemoScenarioStart {
+  success?: boolean;
+  job_id?: string;
+  status?: string;
+  stages?: number;
+  params?: Record<string, unknown>;
+  plan_labels?: string[];
+  error?: string;
+}
+
 // ── 端点 ────────────────────────────────────────────────────────────────────
 
 export const controlApi = {
-  stateTable: () => getJson<QubitStateTable>("/api/quantum/qubit/state-table"),
+  /** 状态图清单（含每张图是否启用、启用依据）。 */
+  scopes: () => getJson<ScopesResponse>("/api/quantum/qubit/scopes"),
+
+  /** 某张状态图的全表；不传 scope 就是单比特六态（老行为不变）。 */
+  stateTable: (scope?: string) =>
+    getJson<QubitStateTable>(
+      scope && scope !== "qubit"
+        ? `/api/quantum/qubit/state-table?scope=${encodeURIComponent(scope)}`
+        : "/api/quantum/qubit/state-table"
+    ),
 
   /**
    * 后端返回的是对象数组（{ name, f10, fread, bias_z } …），
@@ -331,15 +529,32 @@ export const controlApi = {
     };
   },
 
-  qubitState: (name: string) =>
-    postJson<QubitState>("/api/quantum/qubit/state", { name }),
+  qubitState: (name: string, scope?: string) =>
+    postJson<QubitState>(
+      "/api/quantum/qubit/state",
+      scope && scope !== "qubit" ? { name, scope } : { name }
+    ),
+
+  /**
+   * 只读：某比特的完整 registry 树（quantum_service 的 /qubit/registry）。
+   * 返回 {name, session_path, registry, source} 或 {error}。
+   * 注意：这是真机 registry 的快照副本；前端编辑只做本地预览，绝不写回。
+   */
+  qubitRegistry: (name: string) =>
+    postJson<QubitRegistryResponse>("/api/quantum/qubit/registry", { name }),
 
   quantumJobs: () => getJson<{ jobs?: QuantumJob[] }>("/api/quantum/jobs"),
 
   legacyJobs: () => getJson<LegacyJob[]>("/jobs"),
 
   workflowRuns: () =>
-    getJson<{ runs?: WorkflowRun[]; count?: number }>("/api/workflow-runs"),
+    getJson<{ runs?: WorkflowRun[]; count?: number; error?: string }>("/api/workflow-runs"),
+
+  /** 单条运行记录详情（含完整 node 摘要）。 */
+  workflowRunDetail: (runId: string) =>
+    getJson<WorkflowRun | { error?: string }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}`
+    ),
 
   workflowCanvas: (id: string) =>
     getJson<{ ok?: boolean; id?: string; name?: string; canvas?: WorkflowCanvas }>(
@@ -353,6 +568,32 @@ export const controlApi = {
    */
   workflows: () =>
     getJson<{ ok?: boolean; workflows?: SavedWorkflow[] }>("/api/workflows"),
+
+  // ── 历史 DataVault 数据集（lqcs_gateway :3013，无 LabRAD 依赖）───────────
+
+  /** 历史数据根下的用户列表；传 user 则列该 user 下的 sample。 */
+  lqcsDataSessions: (user?: string) =>
+    getJson<{
+      ok?: boolean;
+      root?: string;
+      users?: string[];
+      user?: string;
+      samples?: string[];
+      error?: string;
+      available?: boolean;
+    }>(`/api/lqcs/data/sessions${user ? `?user=${encodeURIComponent(user)}` : ""}`),
+
+  /** 某 session 路径下的子分组与 hdf5 数据集（含 size / mtime）。 */
+  lqcsDataDatasets: (p: string) =>
+    getJson<{
+      ok?: boolean;
+      path?: string;
+      groups?: string[];
+      datasets?: Array<{ id: string; name: string; size?: number; mtime?: number }>;
+      session_info?: Record<string, Record<string, string>>;
+      error?: string;
+      available?: boolean;
+    }>(`/api/lqcs/data/datasets?path=${encodeURIComponent(p)}`),
 
   /**
    * 静态图 URL。Express 把 web/public/plots 挂在 `/plots` 下，
@@ -388,4 +629,68 @@ export const controlApi = {
     if (path.startsWith("/")) return `${CONTROL_API_BASE}${path}`;
     return `${CONTROL_API_BASE}/plots/${path}`;
   },
+
+  // ── 双比特（pair）───────────────────────────────────────────────────────
+
+  /** 双比特状态表（pair 六态：pair_ready → … → gate_verified）。 */
+  pairStateTable: () =>
+    getJson<PairStateTable>("/api/quantum/qubit/pair/state-table"),
+
+  /** 双比特当前状态 + 前置条件 + 证据。 */
+  pairState: (qubits: string[]) =>
+    postJson<PairState>("/api/quantum/qubit/pair/state", { qubits }),
+
+  /** 双比特下一步动作建议（state machine 的路由）。 */
+  pairRoute: (qubits: string[]) =>
+    postJson<{ success?: boolean; route?: Record<string, unknown>; error?: string }>(
+      "/api/quantum/qubit/pair/route",
+      { qubits }
+    ),
+
+  // ── 控制台演示（单比特 → CZ）───────────────────────────────────────────
+
+  /** 起一个演示作业（后台跑，立刻返回 job_id）。 */
+  demoScenario: (payload: {
+    qubits?: string[];
+    qubit?: string;
+    coupler?: string;
+    mode?: "run" | "script";
+    stages?: "all" | "single" | "cz";
+    /** 演练前重置演练证据（默认 true）：让状态图从 unknown 重新演一遍。 */
+    reset_before_run?: boolean;
+  }) => postJson<DemoScenarioStart>("/api/quantum/demo/scenario", payload),
+
+  /** 读演示作业进度（不传 job_id 就取最近一个）。 */
+  demoScenarioStatus: (jobId?: string) =>
+    getJson<{ success?: boolean; job?: DemoJob | null; jobs?: unknown[]; error?: string }>(
+      jobId
+        ? `/api/quantum/demo/scenario/status?job_id=${encodeURIComponent(jobId)}`
+        : "/api/quantum/demo/scenario/status"
+    ),
+
+  // ── 真机单比特全流程调控（编排器 real_tuneup_runner.py）────────────────
+
+  /** 起一个真机/软件验证的全流程调控作业（后台串行跑）。 */
+  tuneupStart: (payload: {
+    qubit?: string;
+    stages?: string;
+    dry_run?: boolean;
+    stage_timeout?: number;
+  }) =>
+    postJson<{
+      success?: boolean;
+      job_id?: string;
+      status?: string;
+      steps?: number;
+      params?: Record<string, unknown>;
+      stage_titles?: string[];
+      error?: string;
+    }>("/api/quantum/tuneup/start", payload),
+
+  /** 读全流程调控作业进度（不传 job_id 取最近一个）。 */
+  tuneupStatus: (jobId?: string) =>
+    postJson<{ success?: boolean; job?: Record<string, any> | null; jobs?: unknown[]; error?: string }>(
+      "/api/quantum/tuneup/status",
+      jobId ? { job_id: jobId } : {}
+    ),
 };

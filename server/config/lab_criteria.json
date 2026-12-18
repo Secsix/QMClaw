@@ -1,7 +1,7 @@
 {
   "_doc": "指标与判据唯一真源（QMClaw Architecture Roadmap §2.5）。指标定义 = 标准算法 + 参数 + 阈值 + 置信度 + 数据列口径。goal / 脚本 / skill 一律引用这里的指标名与阈值，不在别处写死数值。改动请同时更新 .Codex/progress.md。",
-  "version": "1.1.0",
-  "updated": "2026-11-24",
+  "version": "1.5.0",
+  "updated": "2026-12-12",
   "authority": {
     "note": "同一指标出现多个阈值时，以本文件的 thresholds 为准；历史值仅作溯源。",
     "contrast_thresholds_history": {
@@ -41,18 +41,56 @@
         "purity": "2-means 簇纯度，无响应比特约 0.25"
       },
       "reference_values": {
-        "q2ld3_2026_11_03": 0.765,
-        "q4ld3_2026_11_07": 0.7437,
-        "q7ld3_2026_11_08": 0.0283
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": "调好 0.7-0.8；不可用 < 0.2"
       },
       "skill": "skills/qubit-contrast-tuning/SKILL.md"
+    },
+
+    "snr_readout": {
+      "display_name": "读出信噪比 (readout SNR)",
+      "algorithm": "separation / sigma",
+      "definition": "snr = sep/sigma（分离度除以基线噪声标准差）；与 contrast 分开成列，不参与 contrast 判级",
+      "unit": "ratio",
+      "thresholds": {
+        "unusable": 1.0,
+        "good": 2.0
+      },
+      "threshold_semantics": {
+        "unusable": "< 1.0 不可用：样本全部落在 contrast<0.2 档（snr<1 ⇒ contrast<0.2，110 run 零违例）",
+        "weak_but_usable": "1.0-2.0 可用但弱：样本落在 contrast 0.2-0.7 档，处于 weak/good 交界",
+        "good": ">= 2.0 良好：样本多数落在 contrast>=0.7 档，但 12/110 run 的 contrast 在 0.4-0.7；SNR 独立判级，不替代 contrast"
+      },
+      "calibration_basis": {
+        "_note": "阈值不是拍脑袋定的：由本仓实测样本统计得出。样本 = server/data/workflow-runs 里同时写出 contrast 与 snr 的 run，每 run 只取首个 contrast+snr，取数口径与 chip_registry._extract_run_metrics 一致（nodes[].output.metrics 与 context.*.metrics，跳过 dryRun）；本条 sample_count=110 按 run 计。另有 236 为 metric 字典计数（同一 run 的节点级与上下文级 metrics 各计一次，成对重复），不作为阈值依据。扫描脚本 _local/scripts/t50_snr_scan.py（一次性，不入库）。",
+        "measured_at": "2026-12-12",
+        "sample_count": 110,
+        "source": "server/data/workflow-runs",
+        "_distribution_caliber": "distribution 的 n 与 snr_median 为 metric 字典口径（236 条）；per-run 口径（110 run）四档 n 依次为 8/5/38/59，snr_median 依次为 0.125/1.084/1.937/2.259（statistics.median）。",
+        "distribution": {
+          "contrast_lt_0.2": { "n": 20, "snr_min": 0.027, "snr_median": 0.077, "snr_max": 0.455 },
+          "contrast_0.2_0.4": { "n": 10, "snr_min": 1.034, "snr_median": 1.084, "snr_max": 25.463 },
+          "contrast_0.4_0.7": { "n": 78, "snr_min": 1.182, "snr_median": 1.931, "snr_max": 2.223 },
+          "contrast_ge_0.7": { "n": 128, "snr_min": 2.009, "snr_median": 2.283, "snr_max": 3.387 }
+        },
+        "rationale": "取 unusable=1.0 / good=2.0 两个分界，与 contrast 两端档对齐：contrast<0.2 的样本 snr 全部 <1（per-run 8 个，最大 0.455），contrast>=0.7 的样本 snr 全部 >=2（per-run 59 个，最小 2.009）；但反向不成立 —— snr>=2 不排除 contrast∈[0.4,0.7) 的中间样本（12/110 run，24 条 metric 字典，例如 contrast 0.6907-0.6983 对应 snr 2.006-2.079），两列可能给出不同 verdict。SNR 是独立列，不参与 contrast 判级。",
+        "known_outliers": "contrast 0.2-0.4 档存在单点 snr=25.463 的离群样本（该档其余 9 条 metric 字典在 1.034-1.084），未据此上调阈值。",
+        "auxiliary": "与 metrics.contrast.auxiliary.snr 的经验描述「SNR≈2 对应 contrast≈0.7」大体一致（本次样本 contrast>=0.7 档 snr 中位数 2.283（metric 字典口径；per-run 2.259）、最小 2.009），但 snr>=2 在 contrast 0.4-0.7 档也有 12/110 run，不能反推 contrast 档位。"
+      },
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发",
+        "typical_range": "调好 2.0-3.4；不可用 0.03-0.46"
+      }
     },
 
     "dmu_sig": {
       "display_name": "IQ 簇分离度",
       "algorithm": "abs(mean_I - mean_X)/sigma",
       "thresholds": { "alive": 1.5, "ambiguous": 0.5 },
-      "reference_values": { "q2ld3_ds997": 2.05, "q4ld3_ds969": 2.338, "dead_qubits": "0.02-0.12" }
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": "活比特 > 1.5；无响应 0.02-0.12"
+      }
     },
 
     "t1": {
@@ -67,7 +105,10 @@
       "unit": "us",
       "dataset": { "independents": ["delay"], "dependents": ["P1 | I", "P1 | X"], "extra_params": ["statesQ", "zpa"] },
       "thresholds": { "min_us": 20.0 },
-      "reference_values": { "q2ld3_ds576": "72-77 us" }
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": "典型 60-90 us（按机型不同）"
+      }
     },
 
     "t2_star": {
@@ -79,7 +120,10 @@
       "unit": "us",
       "dataset": { "independents": ["delay"], "dependents": ["Amplitude","Phase","I","Q","deviation","P1","time"], "shape": [100, 8] },
       "thresholds": { "min_us": 1.0 },
-      "reference_values": { "q2ld3_ds565": 6.58, "q2ld3_ds577": 2.89 }
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": "典型 2-8 us"
+      }
     },
 
     "xeb": {
@@ -89,7 +133,43 @@
       "metrics": ["XEB_fids", "p", "error_Pauli_per_cycle", "gate_fidelity"],
       "dataset": { "independents": ["k", "m"], "dependents": ["P0", "P1"], "shape": [270, 4] },
       "thresholds": { "min_p": 0.99, "min_gate_fidelity": 0.99 },
-      "reference_values": { "q2ld3_ds578": { "p": 0.9965, "error_Pauli_per_cycle": 0.00266, "gate_fidelity": 0.9973 } }
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": { "p": ">= 0.995", "gate_fidelity": ">= 0.995" }
+      }
+    },
+
+    "bell_fidelity": {
+      "display_name": "Bell 态保真度",
+      "algorithm": "qwf.two_qubit_metrics.bell_fidelity（counts -> P00 + P11）",
+      "unit": "ratio",
+      "thresholds": { "min_fidelity": 0.80 },
+      "threshold_semantics": {
+        "min_fidelity": "下界；两比特纠缠准备好坏的下限"
+      },
+      "note": "pair scope 用；与单比特 xeb.gate_fidelity 区分"
+    },
+
+    "cz_fidelity": {
+      "display_name": "CZ 门保真度（两比特登记）",
+      "algorithm": "qwf.two_qubit_metrics.cz_fidelity = (1 - <X0X1>)/2",
+      "unit": "ratio",
+      "thresholds": { "min_fidelity": 0.90 },
+      "threshold_semantics": {
+        "min_fidelity": "下界；低于它先做相位标定"
+      },
+      "note": "与 cz_gate_fidelity（同轮 reference 扣减口径）并列存在，后者更严格"
+    },
+
+    "cz_parity": {
+      "display_name": "CZ 奇偶度",
+      "algorithm": "qwf.two_qubit_metrics.parity_z / parity_x（counts -> 期望值）",
+      "unit": "ratio",
+      "thresholds": { "parity_min": 0.50 },
+      "threshold_semantics": {
+        "parity_min": "绝对值下限；判定用 |parity|"
+      },
+      "note": "pair scope 用"
     },
 
     "cphase": {
@@ -120,27 +200,111 @@
 
     "cz_gate_fidelity": {
       "display_name": "CZ 门保真度",
-      "algorithm": "cz_nodes.run_xeb / CZXEB / IRB",
+      "algorithm": "cz_nodes.run_xeb / CZXEB / IRB；qiskit 侧用同轮 reference 扣减（cz_gate_fidelity_avg）",
       "unit": "ratio",
-      "thresholds": { "min_fidelity": 0.99 },
+      "thresholds": { "min_fidelity": 0.98 },
       "threshold_semantics": { "min_fidelity": "下界；低于它退回相位标定（gate_verified -> phase_locked）" },
-      "calibration": "TODO: calibrate —— 0.99 占位",
+      "calibration": "TODO: calibrate —— 0.98 占位（口径：F_avg = 1 - 0.8·e_CZ，e_CZ 为同轮 reference 扣减后的 CZ Pauli 误差；e_CZ <= 0.025 ⇔ F_avg >= 0.98）",
       "note": "**命名与单比特 xeb.gate_fidelity 区分**：一个是 CZ 两比特门，一个是单比特随机基准"
+    },
+
+    "cz_refsub": {
+      "display_name": "CZ 保真度（同轮 reference 扣减口径）",
+      "algorithm": "e_CZ = (e_cycle - e_ref) / (1 - e_ref)，F_avg = 1 - 0.8·e_CZ（e_ref 必须与 CZ 同轮测）",
+      "definition": "e_cycle = (1 + <X0X1>_cz)/2，e_ref = (1 - <X0X1>_ref)/2，<X0X1>_ref 是同一条奇偶线路去掉 CZ 的对照",
+      "unit": "ratio",
+      "thresholds": {
+        "max_pauli_error_refsub": 0.025,
+        "target_gate_fidelity": 0.98
+      },
+      "threshold_semantics": {
+        "max_pauli_error_refsub": "上界；扣减后 CZ Pauli 误差 <= 0.025",
+        "target_gate_fidelity": "等价目标：F_avg = 1 - 0.8·max_pauli_error_refsub >= 0.98"
+      },
+      "calibration": "口径来源 _local/docs/CZ_SOP_INSPIRED_DESIGN.md §1.1；阈值随计划获批由人确认",
+      "note": "pair scope 用；参考值与 CZ 必须同一轮采集，否则扣减无效"
     },
 
     "s21_dip": {
       "display_name": "读出腔 S21 凹陷",
       "algorithm": "argmin over freq of |S21| (power2d/auto)",
       "thresholds": { "min_depth_db": -20.0, "max_offset_from_fread_mhz": 5.0 },
-      "reference_values": { "q2ld3_ds534": "-65.6% at 6.725331 GHz", "q7ld3": "-30.9 dB at 6.6328 / 6.7643 GHz" }
+      "reference_values": {
+        "_note": "逐比特实测参考值属实验室内部数据，不随仓分发；本机副本见 _local/config/lab_criteria.local.json",
+        "typical_range": "凹陷深于 -20 dB 视为有效谐振"
+      }
+    },
+
+    "drag_delta": {
+      "display_name": "DRAG 系数偏差",
+      "algorithm": "sq.drag_calibrate（或 sq.allxy 拟合）给出的 alpha 与最优 alpha 的偏差绝对值",
+      "unit": "abs",
+      "thresholds": { "max_abs": 0.05 },
+      "threshold_semantics": { "max_abs": "上界；超过它视为脉冲形状未调好（drag_tuned -> 需要重标）" },
+      "calibration": "TODO: calibrate —— 0.05 占位，按本机泄漏最小化实验定",
+      "note": "pulse scope 的第一级判据；单位是无量纲 alpha 残差，不是保真度"
+    },
+
+    "single_qubit_fidelity": {
+      "display_name": "单比特门保真度",
+      "algorithm": "sq.xeb（单比特随机基准）；也可由 sq.allxy 粗估",
+      "unit": "ratio",
+      "thresholds": { "min_fidelity": 0.999 },
+      "threshold_semantics": { "min_fidelity": "下界；低于它视为脉冲质量退化（fidelity_verified -> drag_tuned）" },
+      "calibration": "TODO: calibrate —— 0.999 占位",
+      "note": "与 xeb.gate_fidelity（同一实验的读数）区分：这条是 pulse scope 的显式判据，阈值可单独调"
+    },
+
+    "zpa_curve": {
+      "display_name": "zpa↔频率曲线点数",
+      "algorithm": "sq.spectroscopy_auto（扫 zpa 同时扫频率）/ sq.pulsed_spec",
+      "unit": "points",
+      "thresholds": { "min_points": 5 },
+      "threshold_semantics": { "min_points": "下界；有效点太少说明曲线没测全，不足以支撑后续挑 zpa" },
+      "calibration": "TODO: calibrate —— 5 点占位，按比特频率随 zpa 的曲率定",
+      "note": "tunable scope 的第一级判据；只对变频比特有意义"
+    },
+
+    "t1_by_zpa": {
+      "display_name": "T1 随 zpa 的样本点数",
+      "algorithm": "sq.t1（必须显式带 zpa，逐点测）；不传 zpa 会退化成 zpa×时间二维慢扫描",
+      "unit": "points",
+      "thresholds": { "min_points": 5 },
+      "threshold_semantics": { "min_points": "下界；点数不足无法看出 T1 在频率空间的地形" },
+      "calibration": "TODO: calibrate —— 5 点占位",
+      "note": "可用「固定弛豫时间后的剩余 1 态布居」替代单点 T1 作为同义证据"
+    }
+  },
+
+  "calibration_gates": {
+    "_doc": "单比特标定的门限（原口径来自 tools/single_qubit_auto_calibration，已出库到本机历史归档；现在以本段为唯一真源）。实现见 server/services/analysis_service/calibration_metrics.py。",
+    "thresholds": {
+      "fast_visibility_min": 0.05,
+      "iq_snr_min": 0.1,
+      "iq_norm_min": 0.1,
+      "min_readout_fidelity": 0.8,
+      "rabi_swing_min": 0.15,
+      "rabi_sigma_k": 4.0,
+      "max_detune_mhz": 0.1,
+      "min_t1_us": 20.0
+    },
+    "threshold_semantics": {
+      "fast_visibility_min": "快速门限：IQ 可见度高于此值就先往下走，不纠缠细调",
+      "iq_snr_min": "终判：IQ 两簇的 SNR 下界",
+      "iq_norm_min": "终判：IQ 归一化分离度下界",
+      "min_readout_fidelity": "终判：读出保真度下界",
+      "rabi_swing_min": "Rabi 摆幅下界",
+      "rabi_sigma_k": "Rabi 摆幅 / 噪声 sigma 的信噪倍数下界",
+      "max_detune_mhz": "Ramsey 失谐绝对值上界（MHz）",
+      "min_t1_us": "T1 下界（微秒）"
     }
   },
 
   "registry_facts": {
     "fread_is_per_qubit": {
       "value": true,
-      "statement": "fread 是逐比特独立的（LabRAD 路径 q7ld3.fread），不是全局共享。",
-      "hazard": "实验的 auto-update 会静默回写该比特自己的 fread：q1/q3 被 s21 写成 6.7255 → 假死；q7 被 iqraw 写成 6.802。",
+      "statement": "fread 是逐比特独立的（LabRAD 路径 <qubit>.fread），不是全局共享。",
+      "hazard": "实验的 auto-update 会静默回写该比特自己的 fread：曾出现 s21 / iqraw 把某比特的 fread 写成偏值 → 假死。逐比特实测细节属实验室内部数据，本机副本见 _local/config/lab_criteria.local.json。",
       "mitigation": "所有扫描用 sq.iqraw(auto=False, do_plot=False, update=False)；每点显式钉住 fread；用数据集 parameters 快照反查实际值。"
     },
     "discriminator_is_derived": {
@@ -167,8 +331,8 @@
       "requires_coupler": true,
       "coupler_index": 2,
       "methods": ["initialize_gate","swap11to20","interaction","find_zpa_c_half_cycle","find_zpa_q","zpa_c_m","zpa_q_m","sweep_sq_phase","swap11to20_sq_phase","gate_time_m","zpa_q_czecho","zpa_c_czecho","gate_time_czecho","sq_phase_xeb","run_xeb","tune"],
-      "dsl_support": false,
-      "dsl_gap": "后端链只会拼 sq.xxx(...) 模块级函数；DSL 的 qubits 列表也描述不了耦合器（真机双比特要 2 比特 + 1 耦合器）。"
+      "dsl_support": true,
+      "dsl_gap": "DSL 侧已能表达双比特动作：词表有 cz.dcz（requires_coupler=true，coupler 独立字段），IR/compile/backend/canvas 全链路带 coupler。厂商 DCZTuner 的其余类方法（sweep_sq_phase/run_xeb 等）目前没有对应词表项，走 cz.dcz + probe 参数分阶段代替；vendor_method 仍保留原厂商方法名供真机侧对照。"
     },
     "experiment_configs_unavailable": {
       "allxy": "无同名函数；替代：iqraw + 重复对比",

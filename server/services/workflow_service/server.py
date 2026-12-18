@@ -45,6 +45,61 @@ def _log(msg: str):
     _safe_print(f"[workflow_service] {msg}")
 
 
+# ── 运行期后端探测（成本预估选耗时表用）────────────────────────────────────
+#
+# `_plan_ir` 只能按 IR 上**声明**的后端选耗时表：`.qwf` 里没写 backend 时按 lqcs
+# 那张"小时级"表算，`cz.dcz` 会算出 20622s —— Aer 上秒级的实验在**下发前**就被
+# Halt（"预计运行 20622s，超过语句 timeout=300s"）。
+#
+# 这里向 quantum_service 的 `GET /backends` 问一次"当前 active 后端"：
+# 真机在线 → active=lqcs → 行为一字不变；真机不在 → active=qiskit → 用模拟口径
+# 的耗时表。探测带 TTL 缓存（不每个请求都打一次 HTTP），**任何异常都吞掉**并
+# 退回原行为（lqcs 表），探测失败绝不挡住执行。
+_BACKEND_PROBE_TTL_S = 30.0       # 探测成功后的缓存时长
+_BACKEND_PROBE_FAIL_TTL_S = 5.0   # 探测失败（服务没起）后的重试间隔
+_backend_probe_lock = threading.Lock()
+_backend_probe_cache: Dict[str, Any] = {"url": "", "name": "", "at": 0.0, "ok": False}
+
+
+def _probe_active_backend(base_url: str, timeout: float = 1.5) -> str:
+    """问 quantum_service 当前 active 后端名；拿不到就返回 ""（绝不抛错）。
+
+    只用于**耗时预估选表**："qiskit" = 现在没有真机、跑的是模拟；
+    "lqcs" 与 "" 都按真机那张表算（保持原行为）。
+    """
+    url = f"{str(base_url or '').rstrip('/')}/backends"
+    if not url.startswith("http"):
+        return ""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read()
+        data = json.loads(raw.decode("utf-8", "replace") or "{}")
+        if not isinstance(data, dict):
+            return ""
+        return str(data.get("active") or "").strip().lower()
+    except Exception as exc:      # 探测失败不是错误：按原行为走
+        _log(f"[Workflow] backend probe failed ({url}): {exc}")
+        return ""
+
+
+def _active_backend_cached(base_url: str, timeout: float = 1.5) -> str:
+    """带 TTL 缓存的运行期后端探测（线程安全）。"""
+    now = time.time()
+    with _backend_probe_lock:
+        cached = _backend_probe_cache
+        ttl = _BACKEND_PROBE_TTL_S if cached.get("ok") else _BACKEND_PROBE_FAIL_TTL_S
+        if cached.get("url") == base_url and (now - float(cached.get("at") or 0.0)) < ttl:
+            return str(cached.get("name") or "")
+    name = _probe_active_backend(base_url, timeout=timeout)
+    with _backend_probe_lock:
+        _backend_probe_cache.update(
+            {"url": base_url, "name": name, "at": time.time(), "ok": bool(name)}
+        )
+    return name
+
+
 def _status_text(status: Any) -> str:
     """枚举/字符串统一成字符串。
 
@@ -90,6 +145,21 @@ _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 ROOT_DIR = Path(__file__).parent.parent.parent
 DATA_DIR = ROOT_DIR / "data" / "workflow-runs"
+
+def _local_plot_path(path: Any) -> str:
+    """把画像 URL/路径落成主机上能打开的文件路径。
+
+    qiskit 实验回的是相对 URL（``/plots/qiskit_sim_t1_xxx.png``，由 quantum_service
+    写进 ``web/public/plots``）；VLM/分类节点要的是磁盘路径，这里统一翻译一次。
+    """
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    if text.startswith("/plots/"):
+        # ROOT_DIR 是 server/；前端静态目录在仓根 web/public
+        web_public = ROOT_DIR.parent / "web" / "public"
+        return str(web_public / text.lstrip("/"))
+    return text
 
 
 def _ensure_data_dir():
@@ -229,8 +299,12 @@ class WorkflowService(BaseService):
         self._leased_workflows: Dict[str, Dict[str, Any]] = {}
         self._leased_lock = threading.Lock()
 
-        # 历史记录锁
+        # 历史记录锁 + 全量 runs 缓存（916 条 ~23MB，列表/统计每 5s 都要扫，
+        # 缓存 key = (文件数, 最大 mtime)；_save_run/_delete_run 直接失效）
         self._runs_lock = threading.Lock()
+        self._runs_cache: Optional[List[Dict]] = None
+        self._runs_cache_key: Optional[tuple] = None
+        self._stats_cache: Dict[str, Dict] = {}
 
         # 测控服务地址
         self._quantum_service_url = "http://localhost:3003"
@@ -439,13 +513,24 @@ class WorkflowService(BaseService):
         value = cfg.get("value")
         if value is None:
             candidates = list(node.depends or []) + [k for k in context if k not in (node.depends or [])]
+            # 指标名可能与上游产出的原始名不同义（如 cz_gate_fidelity ↔ cz_gate_fidelity_avg）
+            try:
+                from ..common.metrics import metric_lookup_candidates as _metric_candidates
+                metric_keys = _metric_candidates(metric)
+            except Exception:  # noqa: BLE001 — 查不到就退回精确名
+                metric_keys = [metric]
             for dep_id in candidates:
                 res = context.get(dep_id)
                 if not isinstance(res, dict):
                     continue
                 for bucket in (res, res.get("metrics") or {}):
-                    if isinstance(bucket, dict) and bucket.get(metric) is not None:
-                        value = bucket[metric]
+                    if not isinstance(bucket, dict):
+                        continue
+                    for mk in metric_keys:
+                        if bucket.get(mk) is not None:
+                            value = bucket[mk]
+                            break
+                    if value is not None:
                         break
                 if value is not None:
                     break
@@ -621,6 +706,27 @@ class WorkflowService(BaseService):
             node.completed_at = time.time()
             return {"error": str(e)}
 
+    def _effective_backend(self, node: WorkflowNode, workflow: "Workflow" = None) -> str:
+        """这次节点该用哪个后端（与上游 B1 的运行期路由同序）。
+
+        优先级：节点级 ``config.backend``（DSL 语句上的 ``backend "qiskit"``）
+        > ``workflow.settings.backend``（上游 ``IrExecutor.prepare`` 写入的
+        IR 顶层 ``backend.name``）> 请求级 ``workflow.context.backend``
+        > 缺省 ``lqcs``（真机路径，行为与改动前一致）。
+        """
+        cfg = getattr(node, "config", None) or {}
+        node_backend = str(cfg.get("backend") or "").strip().lower()
+        if node_backend:
+            return node_backend
+        settings = getattr(workflow, "settings", None) or {}
+        wf_backend = str(settings.get("backend") or "").strip().lower()
+        if wf_backend:
+            return wf_backend
+        ctx_backend = str((getattr(workflow, "context", None) or {}).get("backend") or "").strip().lower()
+        if ctx_backend:
+            return ctx_backend
+        return "lqcs"
+
     def _execute_via_http(self, node: WorkflowNode, context: Dict[str, Any] = None,
                           workflow: "Workflow" = None) -> Dict[str, Any]:
         """通过 HTTP 调用服务执行节点"""
@@ -629,6 +735,25 @@ class WorkflowService(BaseService):
 
         node_type = node.type
         config = node.config
+
+        # ── 后端分派（2026-12-01，与上游 B1 的运行期路由对齐）─────────────
+        # 优先级：节点级 config.backend > workflow.settings.backend（上游
+        # IrExecutor.prepare 写进去的 IR 顶层 backend.name）> 请求级
+        # workflow.context.backend > 缺省 lqcs。
+        # 这样 `backend "qiskit"` 写在语句上就只让那一句走模拟，
+        # 顶层写了则整条流程走模拟；都不写的老流程完全走原路径。
+        backend = self._effective_backend(node, workflow)
+        if backend and backend != "lqcs":
+            if backend == "qiskit":
+                from .qiskit_channel import execute as _qiskit_execute
+                handled = _qiskit_execute(node, context or {})
+                if handled is not None:
+                    return handled
+            else:
+                return {
+                    "error": f"backend {backend!r} 不可用: 宿主只支持 'lqcs' 与 'qiskit'",
+                    "status": "failed",
+                }
 
         if node_type == "experiment":
             url = f"{self._quantum_service_url}/execute"
@@ -729,7 +854,7 @@ class WorkflowService(BaseService):
             return self._run_quantum_job(node, _contrast_snippet(dataset_id, qubit, kind))
 
         elif node_type in ("analysis", "analyze"):
-            # Analyze 节点：用 qter.fitData 对上游实验数据做统计拟合
+            # Analyze 节点：调 analysis_service 的语义拟合端点（POST /fit）
             dataset_id = str(config.get("datasetId", "") or "")
             if not dataset_id:
                 # 多级回溯：沿 depends 链向上找 dataset_id（支持 experiment -> image_analysis -> analyze 这类链路）
@@ -751,114 +876,146 @@ class WorkflowService(BaseService):
                             frontier.extend(wf_node.depends)
             if not dataset_id:
                 return {"error": "dataset_id not found from upstream experiment", "status": "failed"}
-            command = str(config.get("command", "qter.fitData(do_plot=True)"))
-            # 白名单：command 会被 analysis_service 当 Python 执行，只放行拟合入口
-            if not _ANALYZE_CMD_RE.match(command):
-                return {
-                    "error": f"analyze command not allowed: {command[:60]!r} "
-                             f"(must start with qter.fitData()",
-                    "status": "failed",
-                }
-            fit_payload = {"dataset_id": dataset_id, "command": command}
-            fit_data = json.dumps(fit_payload).encode("utf-8")
-            # 路由：活数据 id 是纯数字实验编号（"894"）→ 在线端点（LabRAD DataLab）；
-            # 离线 HDF5 索引 id 形如 "20251103_00485" → 离线端点。
-            # 在线失败（analysis_service 没连上 LabRAD 等）时回落离线端点再试一次。
-            is_live_id = dataset_id.isdigit()
-            endpoints = (["/plot/online/v2", "/plot/offline/v2"] if is_live_id else ["/plot/offline/v2"])
-            if is_live_id:
-                # analysis_service 启动时若抢 LabRAD 超时会进入 degraded_permanent（data_source=offline），
-                # 此时在线端点必然失败。先看健康状态，若没连上就把它切回 online 再拟合；
-                # 切不回来也不拦（后面还有离线端点兜底）。
-                try:
-                    with urllib.request.urlopen(f"{self._analysis_service_url}/health", timeout=10) as _h:
-                        _hh = json.loads(_h.read().decode("utf-8"))
-                    if not _hh.get("datalab_connected", False):
-                        _mode_req = urllib.request.Request(
-                            f"{self._analysis_service_url}/mode",
-                            data=json.dumps({"mode": "online"}).encode("utf-8"),
-                            headers={"Content-Type": "application/json"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(_mode_req, timeout=60) as _r:
-                            _log(f"[analyze] analysis_service switched to online: {_r.read().decode('utf-8')[:120]}")
-                    else:
-                        _log("[analyze] analysis_service already online")
-                except Exception as e:
-                    _log(f"[analyze] switch analysis_service to online failed: {e}")
-            fit_result = None
-            last_err = ""
-            for ep in endpoints:
+            # ── 拟合归口（2026-11-26 阶段2）────────────────────────────────
+            # 以前这里拼 `qter.fitData(...)` 并在线/离线两个端点间回落，等于把厂商调用
+            # 抄了一遍。现在只调 analysis_service 的语义端点 `POST /fit`：
+            # 该用什么模型、产出哪些物理量由微服务决定，workflow 只负责传 dataset_id 与 kind。
+            kind = str(config.get("kind") or config.get("experimentType") or "").strip()
+            if not kind:
+                for dep_id in getattr(node, "depends", []) or []:
+                    dep_result = (context or {}).get(dep_id) or {}
+                    if isinstance(dep_result, dict) and dep_result.get("experiment_type"):
+                        kind = str(dep_result["experiment_type"]).strip()
+                        break
+            command = config.get("command")
+            if command is not None:
+                # 老画布仍写 command(...)：只当"声明要拟合"看，不再执行里面的代码。
+                if not _ANALYZE_CMD_RE.match(str(command)):
+                    return {
+                        "error": f"analyze command not allowed: {str(command)[:60]!r} "
+                                 f"(must start with qter.fitData()",
+                        "status": "failed",
+                    }
+            engine = str(config.get("engine") or "auto").strip().lower()
+            # ── 真 qter.fitData 出图（本仓特判，不改上游）────────────────────
+            # 老 /fit 走 analysis_service 的 Python 拟合器，画的是 scipy 合成图；
+            # QWF 里写 `command "qter.fitData(do_plot=True)"` 时，用户要的是厂商
+            # qter.fitData 真图。analysis_service 的 /plot/vendor/fitdata 通过
+            # lqcs env 子进程跑真 QubitUpdater.fitData 并保存 PNG，这里直接转给它。
+            # 命令白名单已在上面校验，此处只决定"用哪条出图通道"。
+            vendor_fitdata = bool(
+                command and "qter.fitdata(" in str(command).lower()
+                and "do_plot=true" in str(command).lower().replace(" ", "")
+            )
+            session_path = config.get("sessionPath") or config.get("session_path")
+            if not session_path:
+                # 真机 run 的会话路径记在上游 experiment 节点的结果里
+                for dep_id in getattr(node, "depends", []) or []:
+                    dep_result = (context or {}).get(dep_id) or {}
+                    if isinstance(dep_result, dict) and dep_result.get("session_path"):
+                        session_path = dep_result["session_path"]
+                        break
+            if vendor_fitdata:
+                fit_payload = {"dataset_num": int(dataset_id)}
+                if session_path:
+                    fit_payload["session_path"] = session_path
                 fit_req = urllib.request.Request(
-                    f"{self._analysis_service_url}{ep}",
-                    data=fit_data,
+                    f"{self._analysis_service_url}/plot/vendor/fitdata",
+                    data=json.dumps(fit_payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(fit_req, timeout=120) as resp:
+                    with urllib.request.urlopen(fit_req, timeout=180) as resp:
+                        vendor_result = json.loads(resp.read().decode("utf-8"))
+                except Exception as e:
+                    return {"error": f"analysis /plot/vendor/fitdata failed: {e}", "status": "failed"}
+                if not vendor_result.get("success"):
+                    reason = vendor_result.get("error") or "厂商 fitData 失败"
+                    return {"error": f"analysis /plot/vendor/fitdata: {reason}", "status": "failed"}
+                # 归一成本分支下游共用的 fit_result 字段形状
+                fit_result = {
+                    "success": True,
+                    "plot_url": vendor_result.get("image_url"),
+                    "metrics": vendor_result.get("fit_metrics") or {},
+                    "qubit": config.get("qubit") or "",
+                    "experiment_type": kind,
+                    "kind": kind,
+                    "engine": "vendor_fitdata",
+                    "model": vendor_result.get("source", "vendor_fitdata"),
+                    "warnings": [],
+                }
+            else:
+                fit_payload = {
+                    "dataset_id": dataset_id,
+                    "kind": kind,
+                    "engine": engine,
+                    "do_plot": bool(config.get("doPlot", True)),
+                }
+                # 真机数据集是裸号，analysis_service 需要会话路径才能定位 DataVault 目录
+                if session_path:
+                    fit_payload["session_path"] = session_path
+                fit_req = urllib.request.Request(
+                    f"{self._analysis_service_url}/fit",
+                    data=json.dumps(fit_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(fit_req, timeout=180) as resp:
                         fit_result = json.loads(resp.read().decode("utf-8"))
                 except Exception as e:
-                    last_err = f"{ep}: {e}"
-                    _log(f"[analyze] fit request to {ep} failed: {e}")
-                    continue
-                if fit_result.get("success"):
-                    break
-                last_err = f"{ep}: {fit_result.get('error', 'fitData failed')}"
-                _log(f"[analyze] fit request to {ep} returned error: {last_err}")
-                fit_result = None
-            if fit_result is None:
-                return {"error": f"qter.fitData failed: {last_err}", "status": "failed"}
-            # 把拟合图 base64 存为文件，返回 plotPath（与 experiment 节点一致）
-            import base64 as _b64
-            plot_path = None
-            img_data_url = fit_result.get("image", "") or ""
-            if isinstance(img_data_url, str) and img_data_url.startswith("data:image/png;base64,"):
-                try:
-                    b64part = img_data_url.split(",", 1)[1]
-                    web_public = Path(__file__).parent.parent.parent.parent / "web" / "public"
-                    plots_dir = web_public / "plots"
-                    plots_dir.mkdir(parents=True, exist_ok=True)
-                    fname = f"analyze_{int(time.time()*1000)}.png"
-                    with open(plots_dir / fname, "wb") as _fh:
-                        _fh.write(_b64.b64decode(b64part))
-                    plot_path = f"/plots/{fname}"
-                except Exception as _se:
-                    _log(f"[analyze] save fit image failed: {_se}")
-            fit_metrics = fit_result.get("fit_metrics", {}) or {}
-            # 只透出标量指标：IR 的 assert 要按名字取（$a_t1.T1_us / $a_t2.T2_us），
-            # 而拟合结果里可能带曲线/数组，全塞进节点结果会把 status 撑爆。
-            # 原先只认 T1_us / R_squared，导致 T2、contrast 之类的阈值 gate 写不出来。
+                    return {"error": f"analysis /fit failed: {e}", "status": "failed"}
+                if not fit_result.get("success"):
+                    reason = fit_result.get("reason") or fit_result.get("error") or "拟合失败"
+                    return {"error": f"analysis /fit: {reason}", "status": "failed"}
+
+            fit_metrics = fit_result.get("metrics") or {}
             metrics_out = {
                 "dataset_id": dataset_id,
-                "qubit": fit_result.get("qubit", ""),
-                "experiment_type": fit_result.get("experiment_type", ""),
+                "qubit": fit_result.get("qubit") or "",
+                "experiment_type": fit_result.get("experiment_type") or kind,
             }
             for _k, _v in fit_metrics.items():
-                if isinstance(_v, bool):
+                if isinstance(_v, bool) or not isinstance(_v, (int, float)):
                     continue
-                if isinstance(_v, (int, float)):
-                    metrics_out[_k] = _v
-            t1_us = metrics_out.get("T1_us")
-            r2 = metrics_out.get("R_squared")
+                metrics_out[_k] = _v
+            # 兼容老 assert 的名字：上游画布写 $a_t1.T1_us / $a_t2.T2_us / R_squared
+            if "t1_us" in metrics_out:
+                metrics_out.setdefault("T1_us", metrics_out["t1_us"])
+            if "t2_star_us" in metrics_out:
+                metrics_out.setdefault("T2_us", metrics_out["t2_star_us"])
+            if fit_result.get("r2") is not None:
+                metrics_out.setdefault("R_squared", fit_result["r2"])
+
             stdout_lines = [
-                f"[ANALYZE] qter.fitData on {dataset_id}",
-                f"Qubit: {fit_result.get('qubit', '')}",
-                f"Experiment: {fit_result.get('experiment_type', '')}",
-                f"Dataset: {fit_result.get('dataset_name', '')}",
+                f"[ANALYZE] /fit kind={fit_result.get('kind') or kind} dataset={dataset_id}",
+                f"engine = {fit_result.get('engine')}",
+                f"model = {fit_result.get('model')}",
+                f"r2 = {fit_result.get('r2')}",
             ]
             for _k, _v in metrics_out.items():
                 if _k in ("dataset_id", "qubit", "experiment_type"):
                     continue
                 stdout_lines.append(f"{_k} = {_v}")
+            for _w in fit_result.get("warnings") or []:
+                stdout_lines.append(f"[WARN] {_w}")
             return {
                 "status": "completed",
-                "plotPath": plot_path,
+                "plotPath": fit_result.get("plot_url"),
                 "dataset_id": dataset_id,
-                "qubit": fit_result.get("qubit", ""),
-                "experiment_type": fit_result.get("experiment_type", ""),
-                "dataset_name": fit_result.get("dataset_name", ""),
+                "qubit": fit_result.get("qubit") or "",
+                "experiment_type": fit_result.get("experiment_type") or kind,
+                "kind": fit_result.get("kind") or kind,
                 "metrics": metrics_out,
+                "evidence": fit_result.get("evidence") or {},
+                "fit": {
+                    "engine": fit_result.get("engine"),
+                    "model": fit_result.get("model"),
+                    "params": fit_result.get("params"),
+                    "r2": fit_result.get("r2"),
+                    "warnings": fit_result.get("warnings") or [],
+                },
                 "stdout": "\n".join(stdout_lines),
             }
         elif node_type == "decision":
@@ -1056,18 +1213,14 @@ class WorkflowService(BaseService):
             }
         elif node_type == "image_classification":
             # 图像分类：优先用配置 imagePath；否则取依赖节点结果中的 plotPath
-            image_path = str(config.get("imagePath", "") or "")
+            image_path = _local_plot_path(config.get("imagePath", ""))
             if not image_path:
                 for dep_id in getattr(node, "depends", []) or []:
                     dep_result = (context or {}).get(dep_id) or {}
                     plot_path = dep_result.get("plotPath")
                     if plot_path:
                         plot_path = str(plot_path)
-                        if plot_path.startswith("/plots/"):
-                            web_public = Path(__file__).parent.parent.parent.parent / "web" / "public"
-                            image_path = str(web_public / plot_path.lstrip("/"))
-                        else:
-                            image_path = plot_path
+                        image_path = _local_plot_path(plot_path)
                         break
             threshold = float(config.get("reviewThreshold", 0.75) or 0.75)
             payload = {"imagePath": image_path, "threshold": threshold}
@@ -1120,18 +1273,14 @@ class WorkflowService(BaseService):
 
         elif node_type == "image_analysis":
             # 图像分析(VLM)：取上游实验 plot，转 base64 调 qubitclient 提取参数+描述
-            image_path = str(config.get("imagePath", "") or "")
+            image_path = _local_plot_path(config.get("imagePath", ""))
             if not image_path:
                 for dep_id in getattr(node, "depends", []) or []:
                     dep_result = (context or {}).get(dep_id) or {}
                     plot_path = dep_result.get("plotPath")
                     if plot_path:
                         plot_path = str(plot_path)
-                        if plot_path.startswith("/plots/"):
-                            web_public = Path(__file__).parent.parent.parent.parent / "web" / "public"
-                            image_path = str(web_public / plot_path.lstrip("/"))
-                        else:
-                            image_path = plot_path
+                        image_path = _local_plot_path(plot_path)
                         break
             if not image_path or not Path(image_path).exists():
                 return {"error": f"imagePath not found: {image_path}", "status": "failed"}
@@ -1295,18 +1444,62 @@ class WorkflowService(BaseService):
             _log(f"[Workflow] estimate_points failed for {fn}: {exc}")
             return None
 
+    def _runtime_backend(self) -> str:
+        """IR 没声明后端时，运行期问一句"现在有没有真机"。
+
+        * 真机在线（active=lqcs）→ 返回 "lqcs"，耗时表与真机路径**一字不变**；
+        * 只有模拟（active=qiskit）→ 返回 "qiskit"，用模拟口径的耗时表，
+          免得 Aer 上秒级的实验被 lqcs 那张小时级表判成超时；
+        * 探测失败 / 服务没起 → 返回 ""，回退原来的 lqcs 表（不抛错）。
+
+        结果带 TTL 缓存（模块级），不会每个请求都打一次 HTTP。
+        """
+        try:
+            return _active_backend_cached(str(self._quantum_service_url))
+        except Exception:
+            return ""
+
     def _plan_ir(self, ir: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """编译期成本估算：每步扫多少点、跑多久、会不会自己改参数（执行器下发前闸门用）。
 
         三张表都在适配器里（厂商知识），这里只负责把适配器递进去；拿不到就返回
         None，执行器按"未知、不拦"处理。
+
+        **适配器按 IR 声明的后端选**：``meta.backend == "qiskit"`` 时用模拟后端的
+        实测口径表（``qiskit_channel.SimPlanAdapter``）。否则 lqcs 那张"小时级"
+        耗时表会把 Aer 上秒级的实验全判成超时，执行器在下发前就 ``Halt``，
+        整条流程一个节点都跑不到（2026-12-01 演示复现过）。
+
+        IR **没声明**后端时（``.qwf`` 的 ``meta{}`` 里通常没有 backend），
+        运行期问一句 quantum_service"现在有没有真机"（见 ``_runtime_backend``）：
+        只有模拟 → 按模拟口径表算；真机在线 → 仍按真机那张表算，行为不变。
         """
+        try:
+            from .dsl.plan import plan_ir
+        except Exception:
+            return None
+        backend = ""
+        try:
+            meta = (ir or {}).get("meta")
+            if isinstance(meta, dict):
+                backend = str(meta.get("backend") or "").strip().lower()
+        except Exception:
+            backend = ""
+        if not backend:
+            backend = self._runtime_backend()
+        if backend == "qiskit":
+            try:
+                from .qiskit_channel import plan_adapter as _sim_plan_adapter
+
+                return plan_ir(ir, _sim_plan_adapter())
+            except Exception as exc:      # 估算失败不能挡住执行
+                _log(f"[Workflow] sim plan_ir failed: {exc}")
+                return None
         try:
             adapter = self._lqcs
         except Exception:
             return None
         try:
-            from .dsl.plan import plan_ir
             return plan_ir(ir, adapter)
         except Exception as exc:      # 统计失败不能挡住执行
             _log(f"[Workflow] plan_ir failed: {exc}")
@@ -1382,24 +1575,59 @@ class WorkflowService(BaseService):
 
     # ── 历史记录 CRUD ───────────────────────────────────────────────────────────
 
-    def _list_runs(self, workflow_id: Optional[str] = None, workflow_name: Optional[str] = None) -> List[Dict]:
-        """列出运行记录，支持按 workflowId 或 workflowName 筛选"""
+    def _load_runs_cached(self) -> List[Dict]:
+        """读全部 run（带缓存）。目录内容不变就直接复用，避免每次重读 23MB JSON。
+
+        缓存 key 用 (文件数, 最大 mtime_ns)：_save_run 写新文件或覆盖都会改 mtime，
+        _delete_run 改文件数，故两个条件足以覆盖所有写入场景。坏 JSON 跳过不进缓存，
+        保证前端列表不会因为一个损坏文件整体崩掉。
+        """
         with self._runs_lock:
+            files = list(DATA_DIR.glob("*.json"))
+            key = (len(files), max((f.stat().st_mtime_ns for f in files), default=0))
+            if self._runs_cache is not None and self._runs_cache_key == key:
+                return self._runs_cache
             runs = []
-            for file_path in DATA_DIR.glob("*.json"):
+            for file_path in files:
                 try:
                     with open(file_path, "r", encoding="utf-8") as f:
-                        run = json.load(f)
-                    # 筛选
-                    if workflow_id and run.get("workflowId") != workflow_id:
-                        if workflow_name and run.get("workflowName") != workflow_name:
-                            continue
-                    runs.append(run)
+                        runs.append(json.load(f))
                 except Exception as e:
                     _log(f"Failed to read run file {file_path}: {e}")
-            # 按完成时间倒序
             runs.sort(key=lambda r: r.get("completedAt", ""), reverse=True)
+            self._runs_cache = runs
+            self._runs_cache_key = key
+            self._stats_cache.clear()
             return runs
+
+    def _list_runs(self, workflow_id: Optional[str] = None, workflow_name: Optional[str] = None) -> List[Dict]:
+        """列出运行记录，支持按 workflowId 或 workflowName 筛选（两者同时给出时取交集）。"""
+        runs = self._load_runs_cached()
+        if not (workflow_id or workflow_name):
+            return runs
+        out = []
+        for run in runs:
+            if workflow_id and run.get("workflowId") != workflow_id:
+                continue
+            if workflow_name and run.get("workflowName") != workflow_name:
+                continue
+            out.append(run)
+        return out
+
+    @staticmethod
+    def _run_summary(run: Dict) -> Dict:
+        """列表接口默认只回摘要字段：完整体积 23MB，前端侧栏每条只需要这些。"""
+        return {
+            "id": run.get("id"),
+            "workflowId": run.get("workflowId"),
+            "workflowName": run.get("workflowName"),
+            "status": run.get("status"),
+            "startedAt": run.get("startedAt"),
+            "completedAt": run.get("completedAt"),
+            "failedAt": run.get("failedAt"),
+            "totalDuration": run.get("totalDuration"),
+            "error": run.get("error"),
+        }
 
     def _get_run(self, run_id: str) -> Optional[Dict]:
         """获取单条运行记录"""
@@ -1420,6 +1648,9 @@ class WorkflowService(BaseService):
             file_path = DATA_DIR / f"{run['id']}.json"
             with open(file_path, "w", encoding="utf-8") as f:
                 json.dump(run, f, ensure_ascii=False, indent=2)
+            self._runs_cache = None
+            self._runs_cache_key = None
+            self._stats_cache.clear()
             _log(f"Saved run: {run['id']}")
             return run
 
@@ -1430,6 +1661,9 @@ class WorkflowService(BaseService):
             if not file_path.exists():
                 return False
             file_path.unlink()
+            self._runs_cache = None
+            self._runs_cache_key = None
+            self._stats_cache.clear()
             _log(f"Deleted run: {run_id}")
             return True
 
@@ -1441,35 +1675,50 @@ class WorkflowService(BaseService):
                 try:
                     with open(file_path, "r", encoding="utf-8") as f:
                         run = json.load(f)
-                    if run.get("workflowId") == workflow_id:
+                    if run.get("workflowId") == workflow_id or str(run.get("workflowId", "")).startswith(workflow_id + "_"):
                         file_path.unlink()
                         deleted += 1
                 except Exception:
                     pass
+            if deleted:
+                self._runs_cache = None
+                self._runs_cache_key = None
+                self._stats_cache.clear()
             _log(f"Deleted {deleted} runs for workflow: {workflow_id}")
             return deleted
 
     def _get_stats(self, workflow_id: str) -> Dict:
-        """获取工作流统计信息"""
-        runs = self._list_runs(workflow_id=workflow_id)
-        if not runs:
-            return {
-                "totalRuns": 0,
-                "completedRuns": 0,
-                "failedRuns": 0,
-                "avgDuration": 0,
+        """获取工作流统计（缓存 + 支持 id 前缀匹配）。
+
+        存档 id 常带执行时间戳后缀（`contrast_tuning_17964...`），模板列表的
+        id 没有后缀；旧版只做精确相等，这些 run 全部漏算。缓存以 _load_runs_cached
+        的 key 为准，run 文件变化（保存/删除）时由调用方清空。
+        """
+        cache_key = self._runs_cache_key
+        hit = self._stats_cache.get(workflow_id)
+        if hit is not None and hit.get("_key") == cache_key:
+            return {k: v for k, v in hit.items() if k != "_key"}
+        runs = self._list_runs()
+        matched = [
+            r for r in runs
+            if r.get("workflowId") == workflow_id
+            or str(r.get("workflowId", "")).startswith(workflow_id + "_")
+        ]
+        if not matched:
+            out = {"totalRuns": 0, "completedRuns": 0, "failedRuns": 0, "avgDuration": 0, "lastRunAt": None}
+        else:
+            completed = [r for r in matched if r.get("status") == "completed"]
+            failed = [r for r in matched if r.get("status") == "failed"]
+            durations = [r.get("totalDuration", 0) or 0 for r in matched if (r.get("totalDuration", 0) or 0) > 0]
+            out = {
+                "totalRuns": len(matched),
+                "completedRuns": len(completed),
+                "failedRuns": len(failed),
+                "avgDuration": sum(durations) / len(durations) if durations else 0,
+                "lastRunAt": matched[0].get("completedAt") if matched else None,
             }
-        completed = [r for r in runs if r.get("status") == "completed"]
-        failed = [r for r in runs if r.get("status") == "failed"]
-        durations = [r.get("totalDuration", 0) for r in runs if r.get("totalDuration", 0) > 0]
-        avg_duration = sum(durations) / len(durations) if durations else 0
-        return {
-            "totalRuns": len(runs),
-            "completedRuns": len(completed),
-            "failedRuns": len(failed),
-            "avgDuration": avg_duration,
-            "lastRunAt": runs[0].get("completedAt") if runs else None,
-        }
+        self._stats_cache[workflow_id] = {**out, "_key": cache_key}
+        return out
 
     def _persist_workflow_run(self, workflow_id: str, context: Dict[str, Any],
                               extra: Dict[str, Any] = None):
@@ -1517,6 +1766,9 @@ class WorkflowService(BaseService):
                     "symptom": result.get("symptom"),
                     "reasoning": result.get("reasoning"),
                     "matchedRules": result.get("matchedRules"),
+                    "notify": result.get("notify"),
+                    "print": result.get("print"),
+                    "dataset_id": result.get("dataset_id"),
                 },
             })
 
@@ -1760,14 +2012,25 @@ class WorkflowService(BaseService):
                 value = context[key]
                 break
         if value is None:
+            try:
+                from ..common.metrics import metric_lookup_candidates as _metric_candidates
+                metric_keys = _metric_candidates(metric)
+            except Exception:  # noqa: BLE001
+                metric_keys = [metric]
             for res in context.values():
                 if isinstance(res, dict):
                     bucket = res.get("metrics") or {}
-                    if isinstance(bucket, dict) and metric in bucket:
-                        value = bucket[metric]
-                        break
-                    if metric in res and not isinstance(res[metric], (dict, list)):
-                        value = res[metric]
+                    if isinstance(bucket, dict):
+                        for mk in metric_keys:
+                            if mk in bucket:
+                                value = bucket[mk]
+                                break
+                    if value is None:
+                        for mk in metric_keys:
+                            if mk in res and not isinstance(res[mk], (dict, list)):
+                                value = res[mk]
+                                break
+                    if value is not None:
                         break
         try:
             v = float(value)
@@ -2023,7 +2286,7 @@ class WorkflowService(BaseService):
         前端拿文本后调 `/workflows/qwf_to_canvas` 转成画布节点。
 
         示例目录有两处：运行期 `data/workflows/examples/` 与仓库根
-        `qwf_examples/`（产品范例真正入库的地方，见 `qwf_store.example_dirs()`）。
+        `qwf_scripts/examples/`（产品范例真正入库的地方，见 `qwf_store.example_dirs()`）。
 
         `includeText` 可以放 body（POST）或 query（GET，如 `?includeText=1`）。
         """
@@ -2071,7 +2334,7 @@ class WorkflowService(BaseService):
         """`POST /workflows/qwf_to_canvas {text|path}`：`.qwf` → 画布节点图。
 
         `path` 相对示例目录（运行期 `data/workflows/examples/` 或仓库根
-        `qwf_examples/`）；给了 `text` 就用文本。
+        `qwf_scripts/examples/`）；给了 `text` 就用文本。
         """
         from . import qwf_store
         from .dsl import parse_qwf
@@ -2325,6 +2588,34 @@ class WorkflowService(BaseService):
         trace_id, _trace_new = _ensure_trace(data, headers=getattr(self, "headers", None))
         wf_context = dict(data.get("context") or {})
         wf_context.setdefault("trace_id", trace_id)
+        # 模拟后端标记：写入上下文后由 _execute_via_http 分派到 qiskit 通道
+        _backend = str(data.get("backend") or wf_context.get("backend") or "").strip().lower()
+        # IR 顶层 `backend {name "qiskit"}` 也算声明（与上游运行期路由一致）：
+        # 请求体没给时，用 IR 上的名字补上，后续成本估算与租约跳过才看得见。
+        if not _backend and isinstance(normalized, dict):
+            _ir_backend = normalized.get("backend")
+            if isinstance(_ir_backend, dict):
+                _backend = str(_ir_backend.get("name") or "").strip().lower()
+            elif isinstance(_ir_backend, str):
+                _backend = _ir_backend.strip().lower()
+        if _backend:
+            wf_context["backend"] = _backend
+            # 把后端声明也写进 IR 本体：`_plan_ir(ir)` 只拿得到 IR（看不到执行上下文），
+            # 而下发前成本估算必须知道"这是在 Aer 上跑"才能选对耗时表。
+            # 放在 IrExecutor 构造与 irHash 之前，保证两者看到的是同一份 IR。
+            if isinstance(normalized, dict):
+                meta = normalized.get("meta")
+                if not isinstance(meta, dict):
+                    meta = {}
+                    normalized["meta"] = meta
+                meta["backend"] = _backend
+                # 上游 IrExecutor 只认 IR **顶层** `backend {name "..."}`
+                # （`qwf/executor.py::_ir_backend`），并把它写进
+                # workflow.settings["backend"] 与实验节点的 config["backend"]。
+                # 不写这里，节点级 backend 会退化成缺省 lqcs，
+                # 宿主这边的 qiskit 分派就看不到了。
+                if not isinstance(normalized.get("backend"), dict):
+                    normalized["backend"] = {"name": _backend}
         executor = IrExecutor(
             self,
             normalized,
@@ -2340,7 +2631,7 @@ class WorkflowService(BaseService):
 
         workflow = self._workflows.get(executor.workflow_id)
 
-        def _start_executor(lease_id: str = "") -> None:
+        def _start_executor(lease_id: str = "", lock_held: bool = True) -> None:
             if workflow is not None:
                 workflow.status = NodeStatus.RUNNING
             with self._leased_lock:
@@ -2364,13 +2655,30 @@ class WorkflowService(BaseService):
                         if lease_id:
                             # 租约交还：task_queue 据此让下一个排队 workflow 进来
                             self._lease_release(lease_id)
-                        else:
+                        elif lock_held:
+                            # 只有真的拿到过硬件锁才释放（模拟后端不占锁，
+                            # 误 release 会 RuntimeError 把守护线程打断）
                             self._hardware_lock.release()
                     with self._leased_lock:
                         self._leased_workflows.pop(executor.workflow_id, None)
 
             threading.Thread(target=_run, daemon=True,
                              name=f"ir-{executor.workflow_id}").start()
+
+        # 模拟后端（qiskit）：实验在 Aer 上真跑，但不是真机 —— 既不占真机租约，
+        # 也不该挤进排队列表，所以直接起线程走 qiskit 通道（lock_held=False）。
+        if wf_context.get("backend") == "qiskit":
+            _start_executor(lock_held=False)
+            return {
+                "ok": True,
+                "workflowId": executor.workflow_id,
+                "status": "running",
+                "dryRun": False,
+                "backend": "qiskit",
+                "irHash": ir_hash(normalized),
+                "trace_id": trace_id,
+                "warnings": [d for d in diags if d.get("level") != "error"],
+            }
 
         # 干跑不碰硬件，不用排队
         if dry_run:
@@ -2722,15 +3030,32 @@ class WorkflowService(BaseService):
     # ── 历史记录 API 处理函数 ─────────────────────────────────────────────────────
 
     def _handle_list_runs(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
-        """GET /runs?workflowId=xxx&workflowName=xxx"""
-        workflow_id = None
-        workflow_name = None
-        if "workflowId" in query:
-            workflow_id = query["workflowId"][0]
-        if "workflowName" in query:
-            workflow_name = query["workflowName"][0]
-        runs = self._list_runs(workflow_id=workflow_id, workflow_name=workflow_name)
-        return {"runs": runs, "count": len(runs)}
+        """GET /runs?workflowId=&workflowName=&summary=1&limit=&offset=
+
+        summary=1 只回列表所需字段（不含 nodes/context/ir/statements），
+        避免 916 条 ~23MB 全量 JSON 每次进 workflow 页都过一遍浏览器。
+        """
+        def first(name: str) -> Optional[str]:
+            values = query.get(name)
+            return values[0] if values else None
+
+        runs = self._list_runs(
+            workflow_id=first("workflowId"),
+            workflow_name=first("workflowName"),
+        )
+        total = len(runs)
+        try:
+            offset = max(0, int(first("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            limit = int(first("limit") or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        page = runs[offset:offset + limit] if limit > 0 else runs
+        if first("summary") in ("1", "true", "yes"):
+            page = [self._run_summary(r) for r in page]
+        return {"runs": page, "count": total}
 
     def _handle_get_run(self, run_id: str) -> Dict[str, Any]:
         """GET /runs/<id>"""

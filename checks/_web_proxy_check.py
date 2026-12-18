@@ -95,7 +95,10 @@ rm = re.search(r"runExperiment: async \([\s\S]{0,2600}?\n  \},", api)
 r = rm.group(0) if rm else ""
 check("runExperiment 命中 queued 分支", "isQueuedJob(payload)" in r)
 check("runExperiment 调用 waitForQuantumJob", "waitForQuantumJob(payload.job_id" in r)
-check("runExperiment 摊平返回", "flattenQuantumJob(payload" in r)
+check(
+    "runExperiment 摊平返回",
+    "flattenQuantumJob(payload" in r or "experimentResultFrom(" in r,
+)
 em = re.search(r"executeExperiment: async \([\s\S]{0,1400}?\n  \},", api)
 e = em.group(0) if em else ""
 check("executeExperiment 命中 queued 分支", "isQueuedJob(payload)" in e)
@@ -130,7 +133,7 @@ check("代理失败回 502 而不是抛", proxy.count("res.status(result.ok ? 20
 print("[7] 页面接线与进度提示")
 check("page.tsx 存在", bool(page))
 check("主执行按钮传 onProgress", page.count("onProgress: (job) =>") >= 2)
-check("进度提示显示排队位置", page.count("queued${job.queue_position") >= 2)
+check("进度提示显示排队位置", page.count("queued${job.queue_position") >= 2 or page.count("queued${pos") >= 2)
 check("进度只在变化时打日志", page.count("if (phase !== lastPhase)") >= 2)
 
 print("[8] 防回退：别再声称同步")
@@ -162,7 +165,7 @@ check("未达终态返回 None（由外层超时兜底）", st is None)
 
 print("[10] 文档在位")
 ops = read(ROOT / "docs" / "OPERATIONS.md")
-road = read(ROOT / "docs" / "ARCHITECTURE_ROADMAP.md")
+road = read(ROOT / "_local" / "docs" / "ARCHITECTURE_ROADMAP.md")
 if ops:
     check("OPERATIONS 有 §3.22", "§3.22" in ops or "3.22" in ops)
 else:

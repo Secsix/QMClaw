@@ -111,3 +111,30 @@ VLM 的 `imagePath` 来自上游 `measure` 出的图（qiskit 也会出图），
 3. **`vlm c1` 的字段语义**：`parse_dataset_ref` 会把无点号的 ref 补成 `$c1.dataset`，
    而 `image_analysis` 要的是图片路径。现在能跑是因为 `measure` 之后上游把图路径写进了节点；
    语义仍然别扭，考虑在上游 lint 加一条诊断。
+4. **CZ 真机实测**：上游 CZ 链（词表 / 判据 / 副作用 / 路由 / 模拟）已齐，
+   但 `cz.dcz → DCZTuner.tune(indexs=[...])` 从未在装了 `lqms` 的机器上跑过，
+   `device_profile.json` 的 `couplers` 仍是空字典 ⇒ 真机上 `W_COUPLER_UNVERIFIED`
+   必报。详见 `qiskit_backend.md` §10 的 CZ 现状表。
+
+---
+
+## 7. 双比特与后端路由（2026-12-01 补）
+
+`.qwf` 的 `measure` 现在能表达双比特与 CZ，也能按节点选后端：
+
+| 能力 | 写法 | 状态 |
+|---|---|---|
+| 双比特实验 | `qubits ["q0","q1"]` | ✅ 模拟后端实测（`sq.swap` fidelity 0.992） |
+| 耦合器 | `coupler "c0"` | ✅ 词表/路由已通；⚠️ 真机目录待回填 |
+| CZ 门 | `fn cz.dcz` | ✅ 模拟后端实测（bell_fidelity 0.995 / cz_fidelity 0.9875） |
+| 语句级后端 | `backend qiskit` | ✅ 同一条工作流里真机与模拟可混跑 |
+| IR 顶层后端 | `{"backend": {"name": "qiskit"}}` | ✅ |
+
+优先级：**语句级 `backend` > IR 顶层 `backend.name` > 上下文 > 缺省 `lqcs`**。
+上游实现见 `qwf/host.py::_backend_for()`，宿主实现见
+`server/services/workflow_service/server.py::_effective_backend()`。
+
+两比特判据（`assert` 门槛可直接用）：
+`bell_fidelity`（≥0.80）、`cz_fidelity`（≥0.90）、`cz_parity`（|值| ≥0.50）、
+`cphase`（命中 π，容差 0.05 rad）、`cz_leakage`（≤0.01）、
+`cz_gate_fidelity`（≥0.98）、`cz_refsub`（pauli_error ≤0.025 且 gate_fidelity ≥0.98）。

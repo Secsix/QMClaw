@@ -30,7 +30,7 @@ Ray 任务队列，不划算；硬塞进 `mode` 三态也会把"真机/离线"�
 ### 为什么一定要有语义映射层
 
 `sq.*` 是**超导测控语义**（给设备下发脉冲、读 IQ），qiskit 是**门级线路模型**。
-两者不是同一个东西，所以 13 个实验必须逐个声明"在 qiskit 里到底是什么"：
+两者不是同一个东西，所以 14 个实验必须逐个声明"在 qiskit 里到底是什么"：
 
 - `exact` —— 线路本身就是那个物理过程（T1、Ramsey、Rabi、XEB、单发读出、SWAP）
 - `model` —— 用等效模型近似（谱学/S21 用 Landau-Zener 长脉冲模型，
@@ -68,7 +68,7 @@ qiskit ≈ 200MB，只有用这个后端的人才需要。因此：
 ```
 services/quantum_service/
 ├── qiskit_experiments.py   ← 目录/数据结构/懒调度，不依赖 qiskit
-├── qiskit_circuits.py      ← 13 个实验的线路构造与拟合，需要 qiskit
+├── qiskit_circuits.py      ← 14 个实验的线路构造与拟合，需要 qiskit
 ├── qiskit_backend.py       ← 结果信封 / 入参钳位 / 健康检查 / 执行位置选择
 └── qiskit_runner.py        ← 跨解释器执行用的子进程入口
 ```
@@ -84,7 +84,7 @@ services/quantum_service/
 
 | 环境 | lqms（真机 LabRAD 必需） | qiskit |
 |------|------------------------|--------|
-| `D:\anaconda3\envs\lqcs`（服务运行环境） | ✅ | ❌ |
+| `D:\anaconda3\envs\qmclaw`（服务运行环境） | ✅ | ❌ |
 | `D:\anaconda3\envs\qiskit`（本任务新建） | ❌ | ✅ |
 
 换任何一个解释器跑整个服务都会废掉另一半，所以 `qiskit_backend` 支持
@@ -206,13 +206,13 @@ extra_in_qiskit, covered, total}`。
   "execution": "subprocess",             // in_process | subprocess
   "versions": { "qiskit": "2.6.2", "qiskit_aer": "0.18.4" },
   "python_executable": "D:\\anaconda3\\envs\\qiskit\\python.exe",
-  "service_python": "D:\\anaconda3\\envs\\lqcs\\python.exe",
+  "service_python": "D:\\anaconda3\\envs\\qmclaw\\python.exe",
   "unit_system": "qiskit_normalized",
   "error": null,
   "install_hint": "pip install -r python/requirements-qiskit.txt…",
   "write_gate": "qiskit 是纯本地模拟，无物理副作用，不受真机写闸门约束。",
   "config": { "shots": 2000, "seed": 42, "timeout_s": 120, ... },
-  "experiments": 13
+  "experiments": 14
 }
 ```
 
@@ -230,30 +230,55 @@ extra_in_qiskit, covered, total}`。
 
 ---
 
-## 7. 13 个实验的映射表
+## 7. 14 个实验的映射表
 
-真机词表（`config/experiment_configs.json`）里的 13 个实验**全部覆盖**，
+真机词表（`config/experiment_configs.json`）里的 14 个实验**全部覆盖**，
 名字完全同名 —— agent / workflow / 前端不需要为 qiskit 另学一套命名。
 
 | 实验 | 近似 | qiskit 里怎么做的 | 产出指标 |
 |------|------|------------------|---------|
 | `t1` | exact | 振幅衰减通道，扫延迟 | `T1` |
-| `ramsey` | exact | H → 相位累积 → H，热弛豫通道 | `T2`, `detuning` |
-| `piamp` | exact | Rabi 振荡扫幅度，取 ⟨Z⟩ 极小值定 π 脉冲 | `pi_amplitude` |
-| `xeb` | exact | 随机 Clifford 序列，按**深度**拟合保真度衰减 | `gate_fidelity`, `error_per_cycle` |
+| `ramsey` | exact | H → 相位累积 → H，热弛豫通道；**默认失谐 50 kHz**（失谐为 0 时相位不累积，画不出条纹） | `T2`, `detuning` |
+| `piamp` | exact | 线性 Rabi：θ=θ_max·a/amp_max（默认 4π），纵轴 P(\|1⟩)=sin²(θ/2)；π 脉冲 = **P1 第一个极大值** | `pi_amplitude` |
+| `xeb` | exact | 随机 Clifford 序列，**线性 XEB** 估计量 F=(Σpq−1/d)/(Σp²−1/d)，按深度拟合 F(d)=α^d | `gate_fidelity`, `error_per_cycle` |
 | `single_shot` | exact | 制备 \|0⟩/\|1⟩ + 读出翻转通道 | `readout_fidelity` |
 | `swap` | exact | 两比特 swap + Bell 基测量 | `swap_fidelity` |
+| `cz.dcz` | exact | 两比特 CZ：Bell 态制备 → CZ 门 → 奇偶校验（X 基测量） | `bell_fidelity`, `cz_fidelity`, `cz_parity`, `cphase`, `cz_leakage` |
 | `spectroscopy` | model | 长脉冲 Landau-Zener 洛伦兹线型 | `f10` |
 | `pulsed_spec` | model | 同上，观测量换成 P(\|0⟩) | `qubit_frequency` |
 | `s21` | model | 比特跃迁概率代理腔透射（共振下凹） | `fread` |
-| `s21_dis` | model | 两态腔曲线峰位差 = 色散位移 χ | `dispersive_shift` |
-| `iqraw` | model | 单发 IQ 点云（含误判与相位抖动） | `SNR`, `F0`, `F1`, `separation` |
-| `allxy` | model | 12 组门序列（理想值由无噪线路算出），退极化噪声 | `average_fidelity`, `leakage` |
+| `s21_dis` | model | 两态腔曲线谷位差 = 色散位移 χ（两条曲线都画） | `dispersive_shift` |
+| `iqraw` | model | 单发 IQ 点云：色散位移矢量 + 相位抖动 + 读出误判（误判只翻判决标签） | `SNR`, `F0`, `F1`, `separation` |
+| `allxy` | model | 12 组门序列（理想值由无噪线路算出），退极化噪声；x 轴是**序列名** | `average_fidelity`, `leakage` |
 | `drag_calibrate` | model | 扫 DRAG α，泄漏用第二比特旗标代理 | `optimal_drag` |
 
 自检：`coverage_report()` 会把 qiskit 目录和真机词表对一遍，
 `missing_in_qiskit` 必须为空 —— 单测 `test_covers_whole_real_machine_vocabulary`
 盯着这条不变量。真机词表以后加了实验而 qiskit 没跟上，测试会红。
+
+---
+
+## 7.1 绘图载荷协议（多曲线 / 分组散点 / 类别轴）
+
+qiskit 实验结果的 `data` 字段除了 `type` / `x` / `y` / `xlabel` / `ylabel` /
+`title` / `grid`，还可以带三个**可选**字段（为空就不下发，绘图侧走单曲线老路子）：
+
+| 字段 | 类型 | 用在哪 | 语义 |
+|------|------|--------|------|
+| `labels` | `string[]` | `allxy` | 类别 x 轴的刻度名（与 `x` 等长；`x` 仍是序号） |
+| `series` | `[{label, x, y}]` | `s21_dis`（\|0⟩/\|1⟩ 两条腔曲线）、`allxy`（实测 vs 理想） | 多条曲线，逐条上色 + 图例 |
+| `groups` | `string[]` | `iqraw`（`"0"`/`"1"` 两簇） | 散点分组，与 `x`/`y` 等长，按组上色 + 图例 |
+
+链路：`ExperimentOutcome`（`qiskit_experiments.py`）→ `_plot_payload`
+（`qiskit_backend.py`）→ `QuantumService._generate_simulation_plot`（`server.py`）。
+
+字段加之前，一个实验只能画「一条线 / 一片同色散点」，于是
+`s21_dis` 的两条腔曲线只剩一条、`allxy` 的序列名只能塞在 `extra` 里、
+`iqraw` 的两簇看不出分群 —— 指标和图对不上。
+
+> 别对 `random_clifford(...).to_circuit()` 再调 `.decompose()`：
+> 它会走转译器把整块 Clifford 拆成单门，在 qiskit 2.x 上可能长时间不返回。
+> `to_circuit()` 给的就是 `h/s/sdg/x/y/z` 这个层次，噪声表已覆盖。
 
 ---
 
@@ -267,7 +292,7 @@ conda activate qiskit
 pip install -r python/requirements-qiskit.txt -i https://mirrors.aliyun.com/pypi/simple/
 
 # 方式 B：装进服务自己的解释器（省掉子进程开销）
-& "D:\anaconda3\envs\lqcs\python.exe" -m pip install -r python/requirements-qiskit.txt
+& "D:\anaconda3\envs\qmclaw\python.exe" -m pip install -r python/requirements-qiskit.txt
 # 然后把 config/system.json 的 qiskit.python_executable 设为 ""
 ```
 
@@ -275,8 +300,8 @@ pip install -r python/requirements-qiskit.txt -i https://mirrors.aliyun.com/pypi
 
 ```powershell
 cd "server"
-# 单测（28 个用例，含 13 个实验各一条）
-& "D:\anaconda3\envs\lqcs\python.exe" -m unittest tests.test_qiskit_backend -v
+# 单测（28 个用例，含 14 个实验各一条）
+& "D:\anaconda3\envs\qmclaw\python.exe" -m unittest tests.test_qiskit_backend -v
 
 # 健康检查（服务起来之后）
 curl http://localhost:3002/api/quantum/qiskit/health
@@ -303,8 +328,8 @@ curl -X POST http://localhost:3002/api/quantum/qiskit/run `
 4. **超时只能事后报错**。进程内路径用线程包了一层超时，但 Python 杀不掉线程，
    后台还会跑完；真正挡得住的是 `max_shots` / `max_points` 入参钳位。
    子进程路径的超时是真杀进程。
-5. **qiskit 装不装得进 `lqcs` 环境未验证**。qiskit 可能要求更高的 numpy/scipy，
-   而 `lqcs` 里 numpy 是 2.2.5、且有真机依赖 —— 所以本机默认走独立环境 + 子进程，
+5. **qiskit 装不装得进真机环境未验证**。qiskit 可能要求更高的 numpy/scipy，
+   而真机环境里的 numpy 版本较低、且带真机依赖 —— 所以本机默认走独立环境 + 子进程，
    **不动生产环境**。
 
 ---
@@ -317,8 +342,8 @@ curl -X POST http://localhost:3002/api/quantum/qiskit/run `
 代码 → Aer 真跑一遍。
 
 ```powershell
-python qwf_run.py qwf_examples\06_qiskit_t1.qwf --dry     # 干跑（不碰硬件）
-python qwf_run.py qwf_examples\06_qiskit_t1.qwf --if yes  # 真跑（走 qiskit 模拟）
+python qwf_run.py qwf_scripts/examples\06_qiskit_t1.qwf --dry     # 干跑（不碰硬件）
+python qwf_run.py qwf_scripts/examples\06_qiskit_t1.qwf --if yes  # 真跑（走 qiskit 模拟）
 ```
 
 `06_qiskit_t1.qwf` 是给 qiskit 准备的最小样例（measure + say）。
@@ -328,7 +353,7 @@ python qwf_run.py qwf_examples\06_qiskit_t1.qwf --if yes  # 真跑（走 qiskit 
 1. **`read` / `analyze` 节点在 qiskit 下必然失败**。它们要读 LabRAD DataVault 的
    数据集，而 qiskit 是纯本地模拟，**不产生 DataVault 数据集**（`dataset_id` 为
    `null`）。所以 qiskit 演示流只保留 `measure`，结果直接看节点指标。
-   直接跑 `qwf_examples/01_iqraw_contrast.qwf` 会看到：`c1`（measure）completed，
+   直接跑 `qwf_scripts/examples/01_iqraw_contrast.qwf` 会看到：`c1`（measure）completed，
    `r1`（read）failed，报"实验模拟器未初始化…离线数据未就绪"。
 2. **下发前的耗时闸门按真机速度算**。`dsl/backends/lqcs.py` 的耗时表是给真机的
    （`sq.t1` 不给 `zpa`/`delay` 会按厂商默认展开成 3216 点 → 估 40 分钟 →
@@ -341,7 +366,7 @@ python qwf_run.py qwf_examples\06_qiskit_t1.qwf --if yes  # 真跑（走 qiskit 
    2026-11-19 已改成括号配平 + 顶层逗号切分（见 `offline_simulator.py`）。
    **服务重启后生效**（约定 3：服务启停由人控制）。
 
-### 13 个实验全跑（2026-11-19 实测，13/13 completed）
+### 14 个实验全跑（2026-11-19 实测 13/13 completed，`cz.dcz` 于 2026-12-01 补入）
 
 **脚本本体在 `qwf_scripts/`**，分两层（qwf 本来就是面向工作流运行的设计）：
 
@@ -357,14 +382,14 @@ python tools/qwf_exp.py --list                       # 看有哪些（工作流 
 python tools/qwf_exp.py t1                           # 只打印计划（默认不跑）
 python tools/qwf_exp.py t1 --if yes                  # 真跑一个
 python tools/qwf_exp.py --all --if yes               # 全跑 4 条工作流
-python tools/qwf_exp.py --all-experiments --if yes   # 全跑 13 个单项实验
+python tools/qwf_exp.py --all-experiments --if yes   # 全跑 14 个单项实验
 python tools/qwf_exp.py t1 swap --if yes             # 一次跑多个（名字可混着写）
 ```
 
 `tools/qwf_sweep.py` 现在是它的薄壳（同一批脚本、同一套后端）：
 
 ```powershell
-python tools/qwf_sweep.py --if yes             # 全部 13 个单项实验
+python tools/qwf_sweep.py --if yes             # 全部 14 个单项实验
 python tools/qwf_sweep.py --if yes --only t1 ramsey   # 只跑指定的
 ```
 
@@ -374,16 +399,17 @@ python tools/qwf_sweep.py --if yes --only t1 ramsey   # 只跑指定的
 | 实验 | `.qwf` 里的 fn | 比特 | 类型 | 关键指标 |
 |------|----------------|------|------|----------|
 | T1 | `sq.t1` | 1 | exact | T1 = 4.957e-05（先验 50 µs → 拟合 49.57 µs） |
-| Ramsey | `sq.ramsey_df` | 1 | exact | T2 = 2.066e-05（先验 20 µs → 拟合 20.66 µs） |
-| π 幅度 | `sq.piamp` | 1 | exact | pi_amplitude = 0.2753 |
-| XEB | `sq.xeb` | 1 | exact | gate_fidelity = 0.9953，error_per_cycle = 6.5e-4 |
+| Ramsey | `sq.ramsey_df` | 1 | exact | T2 = 2.066e-05（先验 20 µs → 拟合 20.66 µs），detuning = 5.01e4 Hz（先验 50 kHz） |
+| π 幅度 | `sq.piamp` | 1 | exact | pi_amplitude = 0.2511（θ_max=4π ⇒ π 脉冲在 a=0.25） |
+| XEB | `sq.xeb` | 1 | exact | gate_fidelity = 0.99957，error_per_cycle = 2.10e-3（先验 1e-3/门 × ~2.1 门/周期） |
 | 单发读出 | `sq.single_shot` | 1 | exact | readout_fidelity = 0.9695（F0 0.9675 / F1 0.9715） |
 | **SWAP** | `sq.swap` | **2** | exact | swap_fidelity = 0.992（counts 01:1984/2000） |
+| **CZ（DCZ）** | `cz.dcz` | **2** + 耦合器 | exact | bell_fidelity = 0.995，cz_fidelity = 0.9875，cphase = 3.1572，cz_leakage = 0.01（2026-12-01 补测） |
 | 长脉冲谱学 | `sq.spectroscopy` | 1 | model | f10 = 0（相对驱动频率的失谐零点） |
 | 脉冲谱学 | `sq.spectroscopy_iq` | 1 | model | qubit_frequency = 0（同上，相对值） |
 | 腔透射 | `sq.s21` | 1 | model | fread = 0（代理，非真实腔模型） |
 | 色散位移 | `sq.s21_dis` | 1 | model | dispersive_shift = 2 MHz，两条曲线中心 ±1 MHz |
-| iQraw | `sq.iqraw` | 1 | model | SNR = 4.0，separation = 1.414 |
+| iQraw | `sq.iqraw` | 1 | model | SNR = 7.6，separation = 0.99，两簇（F0≈(0,0)、F1≈(0.98,0)） |
 | AllXY | `sq.allxy` | 1 | model | average_fidelity = 0.9805，leakage = 0.0195 |
 | **DRAG 标定** | `sq.drag_calibrate` | **2**（代理） | model | optimal_drag = 0.45，leakage_at_opt = 0 |
 
@@ -395,8 +421,25 @@ python tools/qwf_sweep.py --if yes --only t1 ramsey   # 只跑指定的
 而是 `lqms.measure.tuners.cz_nodes.DCZTuner` —— **类方法**形态
 （`swap11to20()` / `zpa_q_m()` / `czecho` / `xeb` …），而且要
 **2 比特 + 1 耦合器**（`DCZTuner(qubits)` 里 `qubits[2]` 是 coupler）。
-当前 DSL/后端链只会拼 `sq.xxx(...)` 模块级函数，**调不到它**；
 登记与缺口见 `config/experiment_configs.json` 的 `vendor_capabilities.two_qubit`。
+
+### CZ 门支持现状（2026-12-01 更新）
+
+上游 OpenQWF 已把 CZ 这条链补齐到「能在模拟后端跑通、真机待实测」的状态：
+
+| 层 | 状态 | 位置 |
+|---|---|---|
+| 词表 | `cz.dcz` 已登记（`function` / `qubits` / `requires_coupler` / `coupler_index=2` / `call` 块 / `metricsToExtract` 16 项） | `config/experiment_configs.json` |
+| 路由 | `measure` 支持 `qubits` + `coupler`；类方法调用按 `coupler_index` 把耦合器插到第 3 位（`DCZTuner([q0,q1,c0])`） | 上游 `adapters/lqcs.py::_build_class_call_code` |
+| 判据 | 7 个两比特判据登记并可求值：`bell_fidelity` / `cz_fidelity` / `cz_parity` / `cphase` / `cz_leakage` / `cz_gate_fidelity` / `cz_refsub` | `config/lab_criteria.json` + `qwf/metrics.py` |
+| 副作用 | `cz.dcz` = `default_on`（`params.update=false` 可关），写键 `DCZGate.zpa` / `DCZGate.phase` / `DCZGate.length` | `qwf/effects.py` |
+| 模拟 | 宿主 qiskit 通道可跑 `cz.dcz`，实测出 bell_fidelity 0.995 / cz_fidelity 0.9875 / cphase 3.1572 / cz_leakage 0.01 | `server/services/quantum_service/cz_metrics.py` |
+| 指标名对齐 | registry 名与后端原始名双向可解析（`cz_gate_fidelity_avg`→`cz_gate_fidelity`、`cz_error_refsub`→`cz_refsub`、`bell_parity`→`cz_parity`） | 上下游 `metrics.py` 的 `criteria_metric_name` / `metric_lookup_candidates` |
+| 真机 | **未实测**：`cz.dcz` 映射到 `DCZTuner.tune(indexs=[...])`，`tune()` 默认 `indexs=[]` 是空操作，必须显式给 `indexs`（dcz: `[1,2,3,5,(9),7,8]`）；耦合器目录 `device_profile.json` 的 `couplers` 仍是空字典 | 上游 `examples/06_cz_dcz.qwf`、`docs/CZ_TWO_QUBIT.md` |
+
+真机补测需要一台装了 `lqms` 的机器：跑 `DCZTuner` 实测 → 回填
+`device_profile.json` 的 `couplers` 目录（形如 `{"c0": {"qubits": [...], "fc": 5.6e9}}`）
+→ 按实测写键与运行时长订正 `qwf/effects.py` 的 evidence。
 
 ---
 
@@ -412,7 +455,7 @@ measure as c1 {
 }
 ```
 
-* `qubit`（单数）是历史写法，等价于 `qubits ["q2ld3"]`；**两者不能同时写**
+* `qubit`（单数）是历史写法，等价于 `qubits ["q0"]`；**两者不能同时写**
   （同时写 → `E_SCHEMA`）。
 * 老 `.qwf` 一个字都不用改 —— IR v1 纯增量，旧文件照跑。
 
@@ -423,7 +466,7 @@ measure as c1 {
 
 | 实验 | qubits |
 |------|--------|
-| `sq.swap` / `sq.drag_calibrate` | 2 |
+| `sq.swap` / `sq.drag_calibrate` / `cz.dcz` | 2 |
 | 其余 11 个 | 1 |
 
 `dsl/experiments.py` 读这份表，`validate` 阶段比对：
@@ -452,8 +495,8 @@ measure as c1 {
 ```powershell
 cd "server"
 D:\anaconda3\python.exe -m unittest tests.test_multiqubit_ir -v      # 17 项
-D:\anaconda3\python.exe -m unittest tests.test_qiskit_backend -v     # 30 项
-python qwf_lint.py qwf_examples\07_two_qubit_swap.qwf                # error=0
+D:\anaconda3\python.exe -m unittest tests.test_qiskit_backend -v     # 28 项
+python qwf_lint.py qwf_scripts/examples\07_two_qubit_swap.qwf                # error=0
 ```
 
 ---
@@ -481,7 +524,7 @@ qwf_scripts/experiments/  ← 单项：隔离失败 / 单独复测
 | `calib_single.qwf` | 5 | 单比特标定链：T1 → Ramsey → π 幅度 → 单发读出 → AllXY |
 | `calib_two_qubit.qwf` | 1–2 | SWAP 保真度 → **达标才**标 DRAG alpha |
 | `tuneup_loop.qwf` | 1–3 | 有界自主复测：`repeat max 3 stop_when T1 >= 60µs` |
-| `bench_all.qwf` | 13 | 全量体检：13 个实验一条流程跑完 |
+| `bench_all.qwf` | 13 | 全量体检：13 个实验一条流程跑完（不含 `cz.dcz`） |
 
 ### 用的四个 DSL 机制
 
@@ -499,7 +542,7 @@ qwf_scripts/experiments/  ← 单项：隔离失败 / 单独复测
 | `calib_single` | completed，42.5 s | T1 / T2 / π / 读出 / AllXY **5/5 PASS** |
 | `calib_two_qubit` | completed，17.4 s | SWAP / DRAG **2/2 PASS**（分支命中，DRAG 在分支内执行） |
 | `tuneup_loop` | completed，27.5 s | T1 未到 60 µs → 3 轮跑完 → **FAIL 分支**命中（提示加 shots/换 delay 区间） |
-| `bench_all` | completed，107.8 s | 13 个实验全跑完，10 道门槛 **全 PASS** |
+| `bench_all` | completed，107.8 s | 13 个实验全跑完（不含 `cz.dcz`），10 道门槛 **全 PASS** |
 
 `tuneup_loop` 特意选了个**过不去**的阈值，就是为了验证"失败分支也走对了" ——
 这在单实验脚本里是验证不到的。
@@ -525,5 +568,56 @@ qwf_scripts/experiments/  ← 单项：隔离失败 / 单独复测
 
 上游 CI（`tools/dsl_ci.py`）在两次改动后与基线完全一致：
 `selftest 258/259`、`reliability 117/130`、`usability 10/10`、`rules 48/48`、`e1verify 20/20`。
+
+---
+
+## 13. 运行期后端路由：lqcs ↔ qiskit（2026-12-01）
+
+以前后端是「整个工作流一个后端」，由 `quantum_service` 决定；现在**运行期**能按
+节点选后端，同一条工作流里真机与模拟可以混着跑。
+
+### 优先级（高 → 低）
+
+| 优先级 | 来源 | 例子 |
+|---|---|---|
+| 1 | 语句级 `backend` | `measure { fn cz.dcz … backend qiskit }` |
+| 2 | IR 顶层 `backend.name` | `{ "backend": { "name": "qiskit" } }` |
+| 3 | 工作流 `context.backend` | 请求体 / 运行上下文 |
+| 4 | 缺省 | `lqcs` |
+
+上游：`qwf/compile.py` 把语句级 `backend` 写进节点 `config["backend"]`；
+`qwf/executor.py::_ir_backend()` 读 IR 顶层 `backend.name` 并写进
+`workflow.settings["backend"]`；`qwf/host.py::_backend_for()` 按上表判定，
+命中 `qiskit` 时走 `qwf/plugins.py` 的适配器注册表（`get_adapter("qiskit")`），
+而不是硬编码的 `adapters.lqcs`。
+
+宿主：`server/services/workflow_service/server.py::_effective_backend()` 用同一张表
+判定；`qiskit` 交给 `qiskit_channel.execute()`，未知后端直接失败并报出后端名，
+`lqcs` 路径**一字未改**（零回归）。
+
+### 写法
+
+```
+measure as cz1 {
+  fn      cz.dcz
+  qubits  ["q0", "q1"]
+  coupler "c0"
+  backend qiskit
+  params  { indexs [1,2,3,5,7,8]  update false }
+}
+```
+
+### 写闸门跟着后端走
+
+副作用不再只看「函数名」：上游 `qwf/executor.py` 对非 `lqcs` 后端改用
+`adapter.write_effects(fn, params)`，由适配器自己声明；`cz.dcz` 是
+`default_on`（`params.update=false` 可关），宿主 qiskit 侧则声明 `mode="never"`。
+
+### 上游 CI（2026-12-01）
+
+`selftest 348/349`、`reliability 117/130`、`usability 10/10`、`rules 48/48`、
+`e1verify 20/20`；3/5 套件通过、断言 543/557。
+`reliability` 的 13 条与 `selftest` 的 C7.1 都是改动前就存在的既定差异
+（取消响应 2.09–2.11s 超过 2s 阈值、第二个并发未被拒、poll 的 500/404）。
 
 

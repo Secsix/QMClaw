@@ -6,20 +6,27 @@ import { useCallback } from 'react';
 import { useWorkflowStore } from './workflowStore';
 
 /**
+ * 模板库画布的排布方向（t8）：
+ * - horizontal 横向：层级沿 x 轴、同层节点沿 y 轴（从左到右）
+ * - vertical 纵向：同层节点沿 x 轴、层级沿 y 轴（从上到下，沿用旧行为）
+ */
+export type CanvasOrientation = 'horizontal' | 'vertical';
+
+/**
  * Compute a hierarchical layout for the workflow nodes.
  *
  * Uses a simple topological sort + layer-based positioning:
  * - Level 0: nodes with no dependencies
  * - Level N: nodes depending on level N-1
  *
- * Nodes within the same level are distributed horizontally.
+ * 同层节点的展开方向由 orientation 决定；默认 vertical 保持旧视觉不变。
  */
 export function useAutoLayout() {
   const nodes = useWorkflowStore((state) => state.nodes);
   const edges = useWorkflowStore((state) => state.edges);
   const setNodes = useWorkflowStore((state) => state.setNodes);
 
-  const computeLayout = useCallback(() => {
+  const computeLayout = useCallback((orientation: CanvasOrientation = 'vertical') => {
     if (nodes.length === 0) return;
 
     // Build adjacency info
@@ -92,13 +99,13 @@ export function useAutoLayout() {
     const positions = new Map<string, { x: number; y: number }>();
     const sortedLevels = Array.from(byLevel.keys()).sort((a, b) => a - b);
 
+    const horizontal = orientation === 'horizontal';
     sortedLevels.forEach(level => {
       const nodesAtLevel = byLevel.get(level) || [];
       nodesAtLevel.forEach((id, index) => {
-        positions.set(id, {
-          x: START_X + index * X_SPACING,
-          y: START_Y + level * Y_SPACING,
-        });
+        positions.set(id, horizontal
+          ? { x: START_X + level * X_SPACING, y: START_Y + index * Y_SPACING }
+          : { x: START_X + index * X_SPACING, y: START_Y + level * Y_SPACING });
       });
     });
 

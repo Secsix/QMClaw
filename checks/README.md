@@ -5,12 +5,14 @@
 本地文件保留可随时跑；长期有效的守卫脚本仍入库。
 2026-11-25 再出库三个一次性脚本（`_governance_check.py` / `_replay_regression.py` /
 `_gen_spec_qwfs.py`）——它们绑定本机路径或需要真机 fixture，不适合对外分发。
+2026-11-25 本机目录整理：这些一次性脚本与阶段自检统一归档到
+`_local/scripts/checks/`（本机保留，不入库、不随仓库分发）。
 
 ## 两类脚本
 
 | 类别 | 数量 | 含义 | 何时跑 |
 |---|---|---|---|
-| `OFFLINE` | 18 | 纯静态 / 离线自检，不连真机、不需要起服务 | 提交前、`python checks/run_all_checks.py` |
+| `OFFLINE` | 24 | 纯静态 / 离线自检，不连真机、不需要起服务 | 提交前、`python checks/run_all_checks.py` |
 | `ONLINE` | 3 | 需要**服务在跑**（`_p3_e2e.py` / `_registry_ep_check.py` / `_apply_dataset_ep_check.py`） | 部署后验证链路 |
 
 ONLINE 三项默认不跑（`run_all_checks.py` 只跑 OFFLINE）；需要时显式调用：
@@ -23,10 +25,10 @@ python checks/_apply_dataset_ep_check.py # :3003 /qubit/apply_dataset 端点
 
 ## 怎么跑
 
-在**仓库根目录**执行（脚本用 `__file__` 定位仓库根，从哪跑都行，但产物落在根目录的 `_checks/`）：
+在**仓库根目录**执行（脚本用 `__file__` 定位仓库根，从哪跑都行，但产物落在本机专属区的 `_local/artifacts/checks/`）：
 
 ```bash
-python checks/run_all_checks.py              # 18 套离线自检 + 归档到 _checks/<时间戳>/
+python checks/run_all_checks.py              # 24 套离线自检 + 归档到 _local/artifacts/checks/<时间戳>/
 python checks/run_all_checks.py --e2e        # 再加 e2e / registry 两套
 python checks/run_all_checks.py --only _p3_check
 python checks/_web_proxy_check.py             # 单个脚本也可以直接跑

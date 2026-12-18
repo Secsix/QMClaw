@@ -215,6 +215,12 @@ class QuantumWorker:
             if exp_func is None:
                 return {"status": "error", "message": f"Unknown experiment: {experiment}"}
 
+            # sq.ramsey_df 默认 update=True，会隐式写 f10/f21；RegistryWrapper
+            # 键缓存缺 'f10' 时会抛不透明 KeyError。本仓统一显式 update=False，
+            # f10/f21 的写入只能走六闸留痕端点。
+            if experiment == "ramsey":
+                params = dict(params)
+                params.setdefault("update", False)
             exp_func(qobj, do_plot=False, **params)
 
             # Load result

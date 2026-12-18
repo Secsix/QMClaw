@@ -7,6 +7,7 @@ import WorkflowListView, { StoredWorkflow as ListStoredWorkflow } from "./workfl
 import WorkflowRunHistory from "./workflows/WorkflowRunHistory";
 import { useWorkflowStore, WorkflowNode as StoreNode, WorkflowEdge as StoreEdge } from "../store/workflowStore";
 import { normalizeStoredWorkflow } from "../lib/qwfBridge";
+import { nodeMeta } from "../lib/workflowNodeStyle";
 
 // ── Sub-tab type ───────────────────────────────────────────────────────────────
 type WorkflowTab = "canvas" | "list" | "runs";
@@ -24,17 +25,21 @@ interface StoredWorkflow {
 
 // ── Node type definitions ─────────────────────────────────────────────────────
 
+// 图标与英文名来自共享模块（唯一权威源），这里只维护每个类型的说明文案。
 const NODE_TYPES = [
-  { value: "experiment", label: "🔬 Experiment", desc: "Run an sq.* experiment" },
-  { value: "quality_gate", label: "✅ Quality Gate", desc: "Pass/fail on metric thresholds" },
-  { value: "decision", label: "🧠 LLM Decision", desc: "LLM-powered branching decision" },
-  { value: "analyze", label: "📊 Analyze", desc: "Parse metrics from previous node" },
-  { value: "adjust_params", label: "⚙️ Adjust Params", desc: "Update qubit parameters" },
-  { value: "image_analysis", label: "🖼 Image Analysis", desc: "LLM analysis of experiment plot" },
-  { value: "image_classification", label: "🧠 Image Classification", desc: "ML classification of experiment image" },
-  { value: "print", label: "📝 Print", desc: "Log a message" },
-  { value: "contrast", label: "🎯 Contrast", desc: "Read out IQ contrast from a dataset" },
-];
+  { value: "experiment", desc: "Run an sq.* experiment" },
+  { value: "quality_gate", desc: "Pass/fail on metric thresholds" },
+  { value: "decision", desc: "LLM-powered branching decision" },
+  { value: "analyze", desc: "Parse metrics from previous node" },
+  { value: "adjust_params", desc: "Update qubit parameters" },
+  { value: "image_analysis", desc: "LLM analysis of experiment plot" },
+  { value: "image_classification", desc: "ML classification of experiment image" },
+  { value: "print", desc: "Log a message" },
+  { value: "contrast", desc: "Read out IQ contrast from a dataset" },
+].map((t) => ({
+  ...t,
+  label: `${nodeMeta(t.value).icon} ${nodeMeta(t.value).enLabel}`,
+}));
 
 // ── Workflow templates based on PDF calibration flow ────────────────────────────
 

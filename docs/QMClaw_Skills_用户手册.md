@@ -39,8 +39,8 @@ claude plugin install QMClaw@QMClaw
 
 | Skill | 版本 | 用途 | 触发关键词 |
 |-------|------|------|------------|
-| QMClaw框架概述 | v1.0 | 框架架构、六层栈、三层决策 | "QMClaw", "框架介绍" |
-| QMClaw三层决策架构 | v1.0 | L1/L2/L3 决策层 | "决策", "RuleEngine" |
+| QMClaw框架概述 | v1.0 | 框架架构、六层栈、三层决策（Tier1/2/3 新口径） | "QMClaw", "框架介绍" |
+| QMClaw三层决策架构 | v1.0 | Tier1 状态机 / Tier2 模板库 / Tier3 大模型生成（旧称 L1/L2/L3） | "决策", "规则引擎" |
 | QMClaw单比特调校工作流 | v1.0 | 15步校准流程 | "校准", "calibration" |
 | QMClaw工具调度与后端接口 | v1.0 | 工具白名单、MCP | "工具调度", "后端" |
 | QMClaw数据分析与质量评估 | v1.0 | T1/Rabi/XEB/质量指标 | "数据分析", "保真度" |

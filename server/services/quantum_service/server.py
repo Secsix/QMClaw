@@ -8,11 +8,13 @@ services/quantum_service/server.py - 测控执行服务
 - Session 切换
 """
 
+import io
 import json
 import time
 import threading
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,6 +32,9 @@ from ..common.errors import error_envelope, normalize_error
 from ..common.availability import build_availability, derive_legacy_status
 from ..common.offline_data_provider import OfflineDataProvider
 from ..common.plotting import serialized_plot
+from ..common.writeback_policy import evaluate_writeback, load_writeback_policy
+from ..common.writeback_trust import evaluate_trust
+from ..common.writeback_rollback import evaluate_post_write, load_thresholds_config
 from .offline_simulator import ExperimentSimulator
 from .backend_policy import (
     ALL_BACKENDS,
@@ -47,6 +52,88 @@ from .backend_policy import (
 def _log(msg: str):
     """安全日志输出"""
     _safe_print(f"[quantum_service] {msg}")
+
+
+_POINT_MARKER = "QMCLAW_POINT"
+
+
+class _PointTee:
+    """Broadcast writes to a StringIO and incrementally capture QMCLAW_POINT lines.
+
+    实验代码里的 ``print()`` 原先会被 ``StringIO`` 全部吞掉，只有整条任务结束后才
+    一次性可见；逐点实时出图需要在执行过程中就能拿到点。这里把 stdout 的每次
+    ``write`` 同时写到原始 ``StringIO``（保持完整 stdout 契约不变）和一个线程安全的
+    点缓冲区，只识别形如 ``QMCLAW_POINT {...json...}`` 的声明行，实验不打点时
+    ``points`` 永远为空，绝不用假数据填充。
+    """
+
+    def __init__(self, sink: "io.StringIO"):
+        self._sink = sink
+        self._lock = threading.Lock()
+        self._points: List[Dict[str, Any]] = []
+        self._partial = ""
+        self._seq = 0
+
+    def write(self, text: str) -> int:
+        try:
+            self._sink.write(text)
+        except Exception:
+            pass
+        if isinstance(text, str) and text:
+            self._parse(text)
+        return len(text)
+
+    def _parse(self, chunk: str) -> None:
+        with self._lock:
+            self._partial += chunk
+            while "\n" in self._partial:
+                line, self._partial = self._partial.split("\n", 1)
+                self._consume_line(line.rstrip("\r"))
+
+    def _consume_line(self, line: str) -> None:
+        if _POINT_MARKER not in line:
+            return
+        payload = line.split(_POINT_MARKER, 1)[1].strip()
+        # 允许 JSON 前后带普通日志前缀/后缀，只取第一个完整 JSON 对象
+        start = payload.find("{")
+        end = payload.rfind("}")
+        if start < 0 or end <= start:
+            return
+        try:
+            obj = json.loads(payload[start:end + 1])
+        except (ValueError, TypeError):
+            return
+        if not isinstance(obj, dict):
+            return
+        self._seq += 1
+        point: Dict[str, Any] = {
+            "seq": int(obj.get("seq") or self._seq),
+            "t": obj.get("t", int(time.time() * 1000)),
+            "label": str(obj.get("label") or "point"),
+            "value": obj.get("value"),
+        }
+        self._points.append(point)
+
+    def flush(self) -> None:
+        try:
+            self._sink.flush()
+        except Exception:
+            pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def fileno(self) -> int:
+        raise io.UnsupportedOperation("fileno")
+
+    def __getattr__(self, name: str) -> Any:
+        # encoding / errors 等属性由 StringIO 兜底，避免实验代码或第三方库探测时炸掉
+        return getattr(self._sink, name)
+
+    def snapshot(self) -> List[Dict[str, Any]]:
+        """返回已解析完成的点副本；半行（尚无换行）不计入，避免读到半个 JSON。"""
+        with self._lock:
+            return [dict(p) for p in self._points]
 
 
 class QuantumService(BaseService):
@@ -72,6 +159,33 @@ class QuantumService(BaseService):
         "ramsey_df": "ramsey",
         "spectroscopy_iq": "pulsed_spec",
     }
+
+    @staticmethod
+    def _point_time_ms(point: Any) -> Optional[float]:
+        """把点的 t 归一到毫秒；ISO8601 字符串与秒/毫秒数字都可。"""
+        if isinstance(point, dict):
+            point = point.get("t")
+        if point is None:
+            return None
+        if isinstance(point, (int, float)) and not isinstance(point, bool):
+            value = float(point)
+            return value if value > 1e11 else value * 1000.0
+        if isinstance(point, str):
+            text = point.strip()
+            try:
+                value = float(text)
+                return value if value > 1e11 else value * 1000.0
+            except ValueError:
+                pass
+            iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+            try:
+                dt = datetime.fromisoformat(iso)
+            except ValueError:
+                return None
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp() * 1000.0
+        return None
 
     def __init__(self, port: int = 3003):
         cfg = ServiceConfig(
@@ -164,6 +278,8 @@ class QuantumService(BaseService):
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._jobs_lock = threading.Lock()
         self._max_jobs = int(__import__("os").environ.get("QMCLAW_MAX_JOBS", "100"))
+        # 当前正在执行的任务 stdout tee（悬挂在 job 上供增量端点读取）
+        self._active_point_tee: Optional[_PointTee] = None
 
         # 单消费者通道：硬件通道并发度恒为 1，撞车时排队而不是报 busy
         self._job_queue = __import__("collections").deque()
@@ -599,8 +715,10 @@ class QuantumService(BaseService):
         3. 查找匹配的离线数据
         4. 生成模拟输出
         """
-        # 0. qiskit 优先：这是"没有 lqcs 的机器也能演示测控实验"的主路径
-        if self._policy.active(self._get_mode()) == BACKEND_QISKIT:
+        # 0. qiskit 优先：这是"没有 lqcs 的机器也能演示测控实验"的主路径。
+        #    但 `/experiments/run` 显式指定 offline_sim 时用 `_skip_qiskit` 跳过这一步，
+        #    否则"我要回放"会被 qiskit 悄悄接走。
+        if not data.get("_skip_qiskit") and self._policy.active(self._get_mode()) == BACKEND_QISKIT:
             qiskit_result = self._execute_with_qiskit(code, task_id, data)
             if qiskit_result is not None:
                 return qiskit_result
@@ -679,18 +797,50 @@ class QuantumService(BaseService):
             fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 
             data_type = plot_data.get("type", "line")
+            labels = plot_data.get("labels") or []
+            series = plot_data.get("series") or []
+            groups = plot_data.get("groups") or []
 
             if data_type == "line":
                 x = plot_data.get("x", [])
                 y = plot_data.get("y", [])
-                if x and y:
+                if series:
+                    # 多曲线（如 s21_dis 的 |0⟩ / |1⟩ 两条腔曲线）
+                    for item in series:
+                        sx = item.get("x") or []
+                        sy = item.get("y") or []
+                        if not sx or not sy:
+                            continue
+                        ax.plot(sx, sy, '.-', markersize=3, label=str(item.get("label") or ""))
+                    ax.legend(loc="best", fontsize=9)
+                elif x and y:
                     ax.plot(x, y, 'b.-', markersize=3)
+
+                # 类别 x 轴（如 AllXY 的序列名）：x 仍是序号，用刻度标签显示名字
+                if labels and len(labels) == len(x):
+                    ax.set_xticks(list(range(len(labels))))
+                    ax.set_xticklabels([str(v) for v in labels], rotation=45, ha='right')
 
             elif data_type == "scatter":
                 x = plot_data.get("x", [])
                 y = plot_data.get("y", [])
                 if x and y:
-                    ax.scatter(x, y, alpha=0.5, s=10)
+                    if groups and len(groups) == len(x):
+                        # 分组散点（如 IQ 的 |0⟩ / |1⟩ 两簇）：按组分色 + 图例
+                        seen: list[str] = []
+                        for g in groups:
+                            g = str(g)
+                            if g not in seen:
+                                seen.append(g)
+                        palette = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2"]
+                        for idx, g in enumerate(seen):
+                            gx = [xi for xi, gi in zip(x, groups) if str(gi) == g]
+                            gy = [yi for yi, gi in zip(y, groups) if str(gi) == g]
+                            ax.scatter(gx, gy, alpha=0.6, s=14,
+                                       color=palette[idx % len(palette)], label=g)
+                        ax.legend(loc="best", fontsize=9)
+                    else:
+                        ax.scatter(x, y, alpha=0.5, s=10)
 
             elif data_type == "bar":
                 # 读出类实验（单发读出 / SWAP / 自定义线路）的结果分布
@@ -803,7 +953,7 @@ class QuantumService(BaseService):
         elif path == "/execute":
             return self._handle_execute(data)
         elif path == "/jobs" or path.startswith("/jobs/"):
-            return self._handle_jobs(path, data)
+            return self._handle_jobs(path, data, method=method)
         elif path == "/switch_session":
             return self._handle_switch_session(data)
         elif path == "/sessions":
@@ -814,22 +964,56 @@ class QuantumService(BaseService):
             return self._handle_qubit_params(data)
         elif path == "/qubit/registry":
             return self._handle_qubit_registry(data)
+        elif path == "/qubit/registry/write":
+            return self._handle_qubit_registry_write(data)
+        elif path == "/qubit/registry/writeback/preview":
+            return self._handle_qubit_registry_writeback_preview(data)
+        elif path == "/qubit/registry/writeback/apply":
+            return self._handle_qubit_registry_writeback_apply(data)
+        elif path == "/qubit/registry/writeback/records":
+            return self._handle_writeback_records(data)
+        elif path == "/qwf/snap":
+            return self._handle_qwf_snap(data)
+        elif path == "/qwf/rollback":
+            return self._handle_qwf_rollback(data)
         elif path == "/qubit/set_params":
             return self._handle_qubit_set_params(data)
         elif path == "/qubit/apply_dataset":
             return self._handle_qubit_apply_dataset(data)
+        elif path == "/qubit/contrast":
+            return self._handle_qubit_contrast(data)
         elif path == "/qubit/capabilities":
             return self._handle_qubit_capabilities(data)
         elif path == "/qubit/probe_transition":
             return self._handle_qubit_probe_transition(data)
         elif path == "/qubit/runs":
             return self._handle_qubit_runs(data)
+        elif path == "/qubit/chips":
+            return self._handle_qubit_chips(data)
+        elif path == "/qubit/chips/state":
+            return self._handle_qubit_chips_state(data)
+        elif path == "/qubit/chips/batches":
+            return self._handle_qubit_chips_batches(data)
+        elif path == "/qubit/chips/manual":
+            return self._handle_qubit_chips_manual(data)
+        elif path == "/qubit/chips/manual/write":
+            return self._handle_qubit_chips_manual_write(data)
+        elif path == "/qubit/chips/manual/rollback":
+            return self._handle_qubit_chips_manual_rollback(data)
+        elif path == "/qubit/chips/manual/export":
+            return self._handle_qubit_chips_manual_export(data)
         elif path == "/qubit/assess":
             return self._handle_qubit_assess(data)
         elif path == "/qubit/state":
             return self._handle_qubit_state(data)
         elif path == "/qubit/state_table":
             return self._handle_qubit_state_table(data)
+        elif path == "/experiments/catalog":
+            return self._handle_experiments_catalog(data)
+        elif path == "/experiments/run":
+            return self._handle_experiments_run(data)
+        elif path == "/qubit/scopes":
+            return self._handle_qubit_scopes(data)
         elif path == "/qubit/evidence":
             return self._handle_qubit_evidence(data)
         elif path == "/qubit/evidence/reset":
@@ -844,6 +1028,8 @@ class QuantumService(BaseService):
             return self._handle_qubit_route(data)
         elif path == "/qubit/templates":
             return self._handle_qubit_templates(data)
+        elif path == "/qubit/templates/write":
+            return self._handle_qubit_template_write(data)
         elif path == "/qubit/templates/outcome":
             return self._handle_qubit_template_outcome(data)
         elif path == "/qubit/templates/refresh":
@@ -852,6 +1038,20 @@ class QuantumService(BaseService):
             return self._handle_qubit_template_retire(data)
         elif path == "/qubit/templates/reset":
             return self._handle_qubit_template_reset(data)
+        elif path == "/qubit/templates/catalog":
+            return self._handle_qubit_templates_catalog(data)
+        elif path == "/qubit/templates/enable":
+            return self._handle_qubit_template_enable(data)
+        elif path == "/qubit/templates/update_scope":
+            return self._handle_qubit_template_update_scope(data)
+        elif path == "/qubit/templates/delete":
+            return self._handle_qubit_template_delete(data)
+        elif path == "/qubit/tier3/evidence":
+            return self._handle_tier3_evidence_query(data)
+        elif path == "/qubit/tier3/evidence/record":
+            return self._handle_tier3_evidence_record(data)
+        elif path == "/qubit/tier3/suggestions/mark":
+            return self._handle_tier3_suggestion_mark(data)
         elif path == "/qubit/writer":
             return self._handle_qubit_writer(data)
         elif path == "/qubit/profile":
@@ -870,8 +1070,128 @@ class QuantumService(BaseService):
             return self._handle_qiskit_experiments()
         elif path == "/qiskit/health":
             return self._handle_qiskit_health()
+        elif path == "/demo/scenario":
+            return self._handle_demo_scenario(data)
+        elif path == "/demo/scenario/status":
+            return self._handle_demo_scenario_status(data)
+        elif path == "/tuneup/start":
+            return self._handle_tuneup_start(data)
+        elif path == "/tuneup/status":
+            return self._handle_tuneup_status(data)
         else:
             raise ValueError(f"Unknown path: {path}")
+
+    # ── 实验语义层（2026-11-26 收口）────────────────────────────────────
+    #
+    # 背景：以前"跑一个实验"意味着调用方自己拼 `sq.t1('q0', zpa=...)` 这种 vendor
+    # 代码再 POST /execute，于是技能、智能体、workflow 节点各有一份"参数怎么拼"
+    # 的知识，换后端（lqcs → qiskit）就全线崩。现在收敛成两个语义端点：
+    #
+    #   GET  /experiments/catalog   有哪些实验、各自要什么参数、哪些后端支持
+    #   POST /experiments/run       按 kind 跑一次，后端由策略选（可显式指定）
+    #
+    # 技能只需要知道 kind 与参数含义，永远看不到 vendor 函数名之外的实现细节。
+
+    def _handle_experiments_catalog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """/experiments/catalog：实验目录 + 本机后端可用性。"""
+        from services.quantum_service.experiments import backend_status, catalog_json
+
+        backend = str(data.get("backend") or "").strip() or None
+        payload = catalog_json(backend)
+        try:
+            payload["runtime_backends"] = backend_status(self)
+        except Exception as exc:  # noqa: BLE001 —— 探测失败不影响目录本身
+            payload["runtime_backends_error"] = f"{type(exc).__name__}: {exc}"
+        payload["policy"] = self._backend_policy_summary()
+        return payload
+
+    def _handle_experiments_run(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """/experiments/run：按语义 kind 跑一次实验。
+
+        请求体::
+
+            {"kind": "t1", "qubits": ["q0"], "params": {"zpa": 0.0},
+             "backend": "auto",              # auto | lqcs | qiskit | offline_sim
+             "shots": 2000, "seed": 42, "doPlot": true, "reportDataset": true,
+             "coupler": "c2", "task_id": "task_..."}
+
+        写闸门照旧：真机执行仍受 ``allow_execute`` 约束（由 ``_handle_execute`` 内部判定）。
+        """
+        from services.common.errors import error_envelope
+        from services.quantum_service.experiments import ExperimentRequest, run_experiment
+        from services.quantum_service.experiments.base import BackendError
+
+        kind = str(data.get("kind") or data.get("experiment") or "").strip()
+        if not kind:
+            return {"success": False, **error_envelope("validation_error", "kind is required（看 GET /experiments/catalog）")}
+
+        raw_qubits = data.get("qubits")
+        qubits: List[str] = []
+        if isinstance(raw_qubits, list):
+            qubits = [str(q).strip() for q in raw_qubits if str(q).strip()]
+        if not qubits:
+            single = str(data.get("qubit") or "").strip()
+            qubits = [single] if single else []
+        if not qubits:
+            return {"success": False, **error_envelope("validation_error", "qubit (or qubits) is required")}
+
+        params = data.get("params")
+        if params is not None and not isinstance(params, dict):
+            return {"success": False, **error_envelope("validation_error", "params must be an object")}
+
+        backend = str(data.get("backend") or data.get("prefer") or "").strip().lower() or None
+        if backend in ("auto", ""):
+            backend = None
+
+        request = ExperimentRequest(
+            kind=kind,
+            qubits=tuple(qubits),
+            params=dict(params or {}),
+            shots=_optional_int(data.get("shots")),
+            seed=_optional_int(data.get("seed")),
+            timeout=_optional_float(data.get("timeout")),
+            do_plot=bool(data.get("doPlot", data.get("do_plot", True))),
+            coupler=str(data.get("coupler") or "").strip() or None,
+            report_dataset=bool(data.get("reportDataset", data.get("report_dataset", True))),
+            task_id=str(data.get("task_id") or "").strip() or None,
+        )
+
+        try:
+            outcome = run_experiment(self, request, backend)
+        except BackendError as exc:
+            return {
+                "success": False,
+                **error_envelope("backend_unavailable", f"没有后端跑得了 {kind!r}：{exc.reason}"),
+                "kind": kind,
+                "backend": exc.backend,
+                "attempts": [],
+            }
+        except Exception as exc:  # noqa: BLE001 —— 语义层异常不外冒成 500
+            return {
+                "success": False,
+                **error_envelope("internal_error", f"{type(exc).__name__}: {exc}"),
+                "kind": kind,
+            }
+
+        result = outcome["result"]
+        payload = {"success": result.ok, **result.to_dict(), "attempts": outcome["attempts"]}
+        if data.get("debug"):
+            payload["raw"] = result.raw
+        if not result.ok:
+            payload["error_code"] = "experiment_failed"
+        return payload
+
+    def _backend_policy_summary(self) -> Dict[str, Any]:
+        """当前策略视角（谁排第一、谁生效），失败时给空壳。"""
+        try:
+            mode = self._get_mode()
+            return {
+                "mode": getattr(mode, "value", str(mode)),
+                "order": list(self._policy.resolve(mode) or []),
+                "active": self._policy.active(mode),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"error": f"{type(exc).__name__}: {exc}"}
 
     def _handle_health(self) -> Dict[str, Any]:
         """健康检查（HTTP 层通常已被 base_service 拦下，这里只做委托）。
@@ -982,11 +1302,31 @@ class QuantumService(BaseService):
         )
 
     def _merge_drill_pair(self, qubits: List[str], evidence, sources):
-        """pair：把两个比特各自名下的演练证据都并进来（同 key 先到先得，标清来自哪个比特）。"""
+        """pair：先并 pair 命名空间（"q0+q1"）的演练证据，再并两个比特各自名下的。
+
+        pair 级的证据（cphase / cz_leakage / cz_gate_fidelity 等）只有写在 pair
+        命名空间下才对得上 pair 口径，所以优先取；单比特命名空间下的同名键只
+        在 pair 命名空间没有该键时才补位（同 key 先到先得，标清来自哪个比特）。
+        """
         from services.common.state_evidence import merge_drill_evidence
+        from services.common.pair_state import pair_name
 
         values: Dict[str, Any] = {}
         drill_sources: Dict[str, Any] = {}
+
+        pair_scope = pair_name(qubits) if qubits else ""
+        if pair_scope:
+            drill = self._drill_evidence(pair_scope)
+            for key, value in (drill.get("values") or {}).items():
+                if key in values:
+                    continue
+                values[key] = value
+                meta = dict((drill.get("sources") or {}).get(key) or {})
+                meta.setdefault("source", "manual")
+                meta["scope"] = "pair"
+                meta["pair"] = pair_scope
+                drill_sources[key] = meta
+
         for qubit in qubits:
             drill = self._drill_evidence(qubit)
             for key, value in (drill.get("values") or {}).items():
@@ -995,6 +1335,7 @@ class QuantumService(BaseService):
                 values[key] = value
                 meta = dict((drill.get("sources") or {}).get(key) or {})
                 meta.setdefault("source", "manual")
+                meta["scope"] = "qubit"
                 meta["qubit"] = str(qubit)
                 drill_sources[key] = meta
         if not values:
@@ -1143,6 +1484,21 @@ class QuantumService(BaseService):
         evidence, sources, conflicts, drill = self._merge_drill(
             str(name), evidence, sources, derived.get("conflicts", [])
         )
+        # 别的 scope（pulse / tunable）在这里分叉：证据同源，判定走声明式 when。
+        scope = str(data.get("scope") or "").strip().lower() or "qubit"
+        if scope != "qubit":
+            scoped = self._scope_state_payload(
+                qubit=str(name),
+                scope=scope,
+                evidence=evidence,
+                sources=sources,
+                conflicts=conflicts,
+                drill=drill,
+                derived=derived,
+                limit=limit,
+            )
+            if scoped is not None:
+                return scoped
         state = derive_state(evidence)
 
         # 状态结论记录（设计稿 §5.2）：结论 = 状态 + 凭据 + 判据版本 + 时效。
@@ -1179,6 +1535,134 @@ class QuantumService(BaseService):
             "validity": validity,
             "edges": edges_for(state["state"]),
             "record": record,
+        }
+
+    def _scope_state_payload(
+        self,
+        qubit: str,
+        scope: str,
+        evidence: Dict[str, Any],
+        sources: Dict[str, Any],
+        conflicts: List[Dict[str, Any]],
+        drill: Dict[str, Any],
+        derived: Dict[str, Any],
+        limit: int,
+    ) -> Optional[Dict[str, Any]]:
+        """非 qubit scope（pulse / tunable）的状态自查（**只读**）。
+
+        证据链路与 `/qubit/state` 完全同源（台账 → 证据 → 演练证据合流），
+        只是判定改用 scope 自己声明的 `when` 表达式（state_expr），
+        返回值形状与单比特一致，前端的状态图组件可以原样复用。
+        """
+        from services.common import machine_profile, state_expr
+        from services.common.metrics import load_criteria
+        from services.common.qubit_state import derive_state
+        from services.common.state_machine import (
+            build_state_record,
+            edges_for,
+            record_validity,
+            scope_specs,
+            state_version,
+            ttl_for,
+        )
+
+        try:
+            view = machine_profile.resolve_machine(scope)
+        except ValueError as exc:
+            return {
+                "success": False,
+                **error_envelope("scope_disabled", str(exc)),
+            }
+
+        criteria = load_criteria()
+        spec = (scope_specs(view).get(scope) or {})
+        # 前置：scope 声明里说"必须先到 qubit 的哪一态"，这里用同一份证据求一次。
+        prerequisites: Optional[Dict[str, Any]] = None
+        pre = spec.get("prerequisite")
+        if isinstance(pre, dict) and pre.get("scope") == "qubit" and pre.get("state"):
+            qubit_state = derive_state(evidence, criteria)["state"]
+            prerequisites = {"qubit": qubit_state}
+
+        result = state_expr.derive_state_declarative(
+            view["states"],
+            evidence,
+            criteria,
+            prerequisites=prerequisites,
+            scope=scope,
+            require_when=True,
+        )
+        name = str(result.get("state") or "")
+        definition = (view["states"].get(name) or {})
+        # 缺什么：优先用 scope 声明的 missing_by_state（"到下一态还缺哪些证据"），
+        # 没声明才退回该态自己的 requires。
+        missing_map = view.get("missing_by_state") or {}
+        missing = list(missing_map[name]) if name in missing_map else list(definition.get("requires") or [])
+        state = {
+            "state": name,
+            "state_index": result.get("state_index"),
+            "description": definition.get("description", ""),
+            "reasons": list(result.get("reasons") or []),
+            "missing": missing,
+            "missing_detail": [
+                {
+                    "key": key,
+                    "produced_by": ((view.get("evidence_sources") or {}).get(key) or {}).get("produced_by") or [],
+                    "note": ((view.get("evidence_sources") or {}).get(key) or {}).get("note") or "",
+                }
+                for key in missing
+            ],
+            "next_action": definition.get("next_action", ""),
+            "metrics": {key: evidence.get(key) for key in (view.get("evidence_sources") or {}) if key in evidence},
+            "criteria_version": criteria.get("version"),
+            "scope": scope,
+            "matched": result.get("matched"),
+            "trace": result.get("trace"),
+        }
+
+        record = build_state_record(
+            qubit=qubit,
+            state_result=state,
+            evidence=evidence,
+            sources=sources,
+            conflicts=conflicts,
+            criteria_version=criteria.get("version"),
+            machine=view,
+        )
+        record["scope"] = {"type": scope, "qubits": [qubit], "coupler": None}
+        validity = record_validity(record)
+        ttl = ttl_for(name, view)
+
+        return {
+            "success": True,
+            "name": qubit,
+            "scope": scope,
+            "state": state,
+            "evidence": evidence,
+            "evidence_sources": sources,
+            "conflicts": conflicts,
+            "drill_evidence": drill,
+            "records": {
+                "considered": derived.get("considered", 0),
+                "ignored": derived.get("ignored", 0),
+                "ignored_runs": derived.get("ignored_runs", []),
+                "limit": limit,
+            },
+            "plan": {
+                "state": name,
+                # 与单比特一致：missing 是 [{key, produced_by}] 而不是裸字符串，
+                # 前端直接拼「还缺证据：drag_delta（sq.drag_calibrate）」。
+                "missing": state["missing_detail"],
+                "next_action": definition.get("next_action", ""),
+                "evidence_sources": view.get("evidence_sources") or {},
+            },
+            "state_version": state_version(view),
+            "ttl_s": ttl,
+            "expires_at": record.get("expires_at"),
+            "valid": validity.get("valid"),
+            "validity": validity,
+            "edges": edges_for(name, view),
+            "record": record,
+            "prerequisite": spec.get("prerequisite"),
         }
 
     # --- pair（双比特 CZ）scope：结构 + 判据可跑，执行层留 HOLD（设计稿 §8 / BACKLOG O5） ---
@@ -1264,10 +1748,12 @@ class QuantumService(BaseService):
         from services.common.pair_state import (
             build_pair_record,
             derive_pair_state,
+            derive_pair_state_declarative,
             pair_prerequisites,
             normalize_pair,
         )
         from services.common.runrecord import RunRecordWriter
+        from services.common.state_machine import SCOPE_PAIR, load_state_machine, scope_specs
 
         try:
             pair = normalize_pair(data)
@@ -1286,7 +1772,13 @@ class QuantumService(BaseService):
         )
         derived, evidence, sources = self._pair_evidence(records, pair["qubits"], data.get("evidence"))
         evidence, sources, conflicts, drill = self._merge_drill_pair(pair["qubits"], evidence, sources)
-        state = derive_pair_state(evidence, prerequisites=prerequisites)
+        # 判定引擎按 scope 声明走：config = 声明式（state_machine.json 的 when），
+        # legacy = pair_state.py 里手写的链式递进（回退用）。
+        engine = str((scope_specs(load_state_machine()).get(SCOPE_PAIR) or {}).get("engine") or "legacy")
+        if engine == "config":
+            state = derive_pair_state_declarative(evidence, prerequisites=prerequisites)
+        else:
+            state = derive_pair_state(evidence, prerequisites=prerequisites)
         record = build_pair_record(
             qubits=pair["qubits"],
             state_result=state,
@@ -1310,6 +1802,19 @@ class QuantumService(BaseService):
             "state": state,
             "record": record,
         }
+
+    def _handle_qubit_scopes(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """当前芯片启用了哪些 scope、每个 scope 的态/边与启用依据。只读、不碰硬件。
+
+        回答的是「状态图为什么长这样」：结构表声明了哪些 scope，这台机器的能力标签
+        满足哪些，被人工覆盖了哪些。前端据此只画**启用**的 scope，而不是画空图。
+        """
+        from services.common.machine_profile import summarize
+
+        try:
+            return summarize()
+        except Exception as exc:  # noqa: BLE001 - 统一错误语义
+            return {"success": False, **error_envelope("internal_error", str(exc))}
 
     def _handle_qubit_pair_state_table(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """pair 状态机全表（六态 + 13 条边 + 三个 pair 判据 + 执行能力）。只读。"""
@@ -1385,15 +1890,16 @@ class QuantumService(BaseService):
         }
 
     def _handle_qubit_pair_route(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """pair 路由判定：**能识别、能 hold**（不假装可执行，设计稿 §8.5 / §13 P4）。
+        """pair 路由判定：**能识别、能执行（取决于执行层是否解锁）**（设计稿 §8.5 / §13 P4）。
 
         请求：{"qubits": ["q0","q1"], "coupler": 2, "actions": ["cz.sweep_sq_phase"]}
 
         Router 仍照常判（G0 非法边 / G1 模板 / G2 参数漂移 / G3 问 LLM / G4 hold），
-        但**只要不是 reject，就一律改判成 hold + G4 + needs_human**：厂商 CZ 能力在
-        ``DCZTuner`` 的类方法上，而 DSL 的 qubits 列表描述不了耦合器
-        （``capabilities.two_qubit_vendor.dsl_support = false``）。原判定保留在
-        ``router_decision`` / ``router_branch`` 里，供上游补完 DSL 后对照。
+        之后按执行层能力分流：
+          * ``execution.executable = false``（dsl_support=false）：除 reject（G0）外
+            一律改判成 hold + G4 + needs_human，原判定保留在
+            ``router_decision`` / ``router_branch`` 里；
+          * ``execution.executable = true``：保留 Router 原判定，只补齐 execution 说明字段。
         """
         from services.common.pair_state import execution_capability, pair_name
         from services.common.router import route
@@ -1465,24 +1971,39 @@ class QuantumService(BaseService):
             chosen["params"] = params
             decision["chosen_action"] = chosen
 
-        # 只有 reject（G0，非法边/前置不足）原样返回；其余一律 HOLD。
+        # 执行层是否解锁由 `execution["executable"]`（唯一真源：
+        # config/lab_criteria.json → capabilities.two_qubit_vendor.dsl_support）决定。
+        #   - 未解锁（executable=false）：除 reject（G0）外一律改判 hold + G4 + needs_human；
+        #   - 已解锁（executable=true）：保留 Router 原判定，只补齐 execution 说明字段。
+        executable = bool(execution.get("executable"))
         if original != "reject":
             reason = decision.get("reason") or ""
             decision["router_decision"] = original
             decision["router_branch"] = original_branch
-            decision["decision"] = "hold"
-            decision["branch"] = "G4"
-            decision["needs_human"] = True
             decision["requires_dsl_extension"] = bool(execution.get("requires_dsl_extension"))
-            decision["executable"] = bool(execution.get("executable"))
+            decision["executable"] = executable
             decision["dsl_gap"] = execution.get("dsl_gap")
             decision["blocked_by"] = execution.get("blocked_by")
-            decision["reason"] = (
-                "pair scope 的执行层留 HOLD：CZ 动作落在厂商 DCZTuner 的类方法上，"
-                "DSL 还表达不了「2 比特 + 1 耦合器」（dsl_support=false）。"
-                + ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
-                + (reason if reason else "")
-            )
+            if not executable:
+                decision["decision"] = "hold"
+                decision["branch"] = "G4"
+                decision["needs_human"] = True
+                decision["reason"] = (
+                    "pair scope 的执行层留 HOLD：CZ 动作落在厂商 DCZTuner 的类方法上，"
+                    "DSL 还表达不了「2 比特 + 1 耦合器」（dsl_support=false）。"
+                    + ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
+                    + (reason if reason else "")
+                )
+            else:
+                decision["needs_human"] = bool(decision.get("needs_human"))
+                decision["execution_note"] = (
+                    "CZ 执行层已解锁（dsl_support=true）：执行入口是词表项 cz.dcz，"
+                    "按边的 probe 参数分阶段取证据；原判定保留在 router_decision/router_branch。"
+                )
+                decision["reason"] = (
+                    ("原判定：" + str(original) + "/" + str(original_branch) + "。" if original else "")
+                    + (reason if reason else "")
+                )
 
         return {
             "success": True,
@@ -1562,6 +2083,60 @@ class QuantumService(BaseService):
             }
         except Exception as exc:
             return {"success": False, **error_envelope("internal_error", str(exc))}
+
+    def _handle_qubit_template_write(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """跑完一轮把「边 + 动作 + 成败」回写进模板库（**写盘**：只动模板库，不碰硬件/台账）。
+
+        请求::
+
+            {"edge": "unknown->freq_locked", "fn": "sq.spectroscopy",
+             "success": true, "params": {"qubit": "$qubit"}, "scope": "qubit",
+             "source": "loop", "run_id": "loop_xxx", "note": "..."}
+
+        同一「边 + 动作 + 参数」永远是同一条模板（幂等）；已有模板的观测计数**不清零**，
+        只是追加一次结果。连续成功攒够 ``consecutive_success_for_promote`` 次后模板
+        升到 ``promoted``，Router 的 G1 才会自动命中（不必再问人挑写法）。
+        """
+        edge = str(data.get("edge") or data.get("edge_id") or "").strip()
+        fn = data.get("fn") or data.get("function")
+        success = data.get("success")
+        if not edge or not fn:
+            return {
+                "success": False,
+                **error_envelope("validation_error", "edge 与 fn 都要给"),
+            }
+        if not isinstance(success, bool):
+            return {
+                "success": False,
+                **error_envelope("validation_error", "success (bool) is required"),
+            }
+        try:
+            store = self._template_store()
+            result = store.record_run(
+                edge=edge,
+                fn=str(fn),
+                success=success,
+                params=data.get("params") if isinstance(data.get("params"), dict) else None,
+                scope=str(data.get("scope") or "qubit"),
+                source=str(data.get("source") or "loop"),
+                run_id=data.get("run_id"),
+                note=str(data.get("note") or ""),
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return {
+                "success": False,
+                **error_envelope("validation_error", str(result.get("detail") or result.get("error"))),
+            }
+        template = result["template"]
+        return {
+            "success": True,
+            "template": template,
+            "transition": result.get("transition") or "",
+            "promoted": bool(result.get("promoted")),
+            "degraded": bool(result.get("degraded")),
+        }
 
     def _handle_qubit_template_outcome(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """记一次实测结果（**写盘**：只更新模板库，不碰硬件/台账）。
@@ -1651,6 +2226,173 @@ class QuantumService(BaseService):
             return {"success": False, **error_envelope("internal_error", str(exc))}
         return {"success": bool(result.get("ok"))}
 
+    def _handle_qubit_templates_catalog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """统一模板目录（**只读**）：workflow .qwf 序列 + Tier2 单步模板。
+
+        GET ``/qubit/templates/catalog``，支持 ``kind/chip/qubit/scope/keyword/
+        limit/offset`` 筛选。序列条目只给摘要+路径，不解析内部步骤、不触发
+        lint/执行；step 条目平铺 schema v2 的 14 字段。绝不写盘。
+        """
+        try:
+            from services.common.template_catalog import load_catalog
+
+            result = load_catalog(
+                kind=data.get("kind"),
+                chip=data.get("chip"),
+                qubit=data.get("qubit"),
+                scope=data.get("scope"),
+                keyword=str(data.get("keyword") or ""),
+                limit=data.get("limit", 50),
+                offset=data.get("offset", 0),
+            )
+            return {"success": True, **result}
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+
+    def _template_admin(self):
+        from services.common.template_admin import TemplateAdmin
+
+        return TemplateAdmin()
+
+    def _template_admin_error(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """把 template_admin 的错误码映射成统一错误信封（非法参数 → 400）。"""
+        from services.common.template_admin import error_code
+
+        code = error_code(str(result.get("error") or ""))
+        message = str(result.get("message") or result.get("error") or "")
+        extra = {k: v for k, v in result.items() if k in ("allowed", "expected", "actual")}
+        return {"success": False, **error_envelope(code, message, **extra)}
+
+    def _handle_qubit_template_enable(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """重新启用已 retire 的模板（幂等，POST /qubit/templates/enable）。
+
+        请求::
+
+            {"template_id": "T-xxx", "enabled": true}    # 或 fingerprint 代替 template_id
+        """
+        try:
+            result = self._template_admin().enable(
+                template_id=data.get("template_id") or data.get("id"),
+                fingerprint=data.get("fingerprint"),
+                enabled=data.get("enabled", True),
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return self._template_admin_error(result)
+        return {"success": True, **result}
+
+    def _handle_qubit_template_update_scope(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """有界编辑适用范围 / 参数（POST /qubit/templates/update_scope）。
+
+        请求::
+
+            {"template_id": "T-xxx", "changes": {
+                "applicability": {"chip": "qchip", "qubits": ["q2ld3"], "scope": "qubit"},
+                "param_defaults": {"shots": 1024},
+                "param_ranges": {"shots": {"min": 100, "max": 4096}}}}
+        """
+        try:
+            result = self._template_admin().update_scope(
+                template_id=data.get("template_id") or data.get("id"),
+                fingerprint=data.get("fingerprint"),
+                changes=data.get("changes"),
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return self._template_admin_error(result)
+        return {"success": True, **result}
+
+    def _handle_qubit_template_delete(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """二次确认硬删除（POST /qubit/templates/delete）。
+
+        请求::
+
+            {"template_id": "T-xxx", "confirm": true, "expect_fingerprint": "abcd..."}
+        """
+        try:
+            result = self._template_admin().delete(
+                template_id=data.get("template_id") or data.get("id"),
+                expect_fingerprint=data.get("expect_fingerprint"),
+                confirm=data.get("confirm", False),
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return self._template_admin_error(result)
+        return {"success": True, **result}
+
+    def _tier3_evidence_store(self):
+        from services.common.tier3_evidence import Tier3EvidenceStore
+
+        return Tier3EvidenceStore()
+
+    def _handle_tier3_evidence_query(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Tier3 证据账本**只读查询**：证据明细 + 指纹聚合 + 建议提醒。
+
+        GET ``/qubit/tier3/evidence``（可 ``?fingerprint=...`` 过滤单个模板）。
+        """
+        try:
+            result = self._tier3_evidence_store().query(
+                fingerprint=data.get("fingerprint") or None,
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        return {"success": True, **result}
+
+    def _handle_tier3_evidence_record(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """记一条「Tier3 生成的模板被使用」证据（**只写证据账本，不碰模板库**）。
+
+        POST ``/qubit/tier3/evidence/record``::
+
+            {"template": {...}, "success": true, "run_id": "run-...",
+             "fn": "sq.piamp", "edge": "a->b", "chip": "qchip", "qubit": "q2ld3",
+             "scope": "qubit", "source": "llm"}
+        """
+        template = data.get("template")
+        if not isinstance(template, dict):
+            return {
+                "success": False,
+                **error_envelope("validation_error", "template (dict) is required"),
+            }
+        try:
+            result = self._tier3_evidence_store().record(
+                template,
+                success=data.get("success"),
+                run_id=data.get("run_id"),
+                fn=data.get("fn"),
+                edge=data.get("edge"),
+                chip=data.get("chip"),
+                qubit=data.get("qubit"),
+                scope=data.get("scope"),
+                source=data.get("source"),
+                status=data.get("status"),
+                note=data.get("note") or "",
+            )
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return {"success": False, **error_envelope("validation_error", str(result.get("error")))}
+        return {"success": True, **result}
+
+    def _handle_tier3_suggestion_mark(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """把「建议入库 / 建议淘汰」提醒标记成已处理 / 已忽略（只改账本提醒条目）。"""
+        suggestion_id = data.get("suggestion_id") or data.get("id")
+        status = data.get("status")
+        if not suggestion_id or not status:
+            return {
+                "success": False,
+                **error_envelope("validation_error", "suggestion_id 与 status 都要给"),
+            }
+        try:
+            result = self._tier3_evidence_store().mark(str(suggestion_id), str(status))
+        except Exception as exc:
+            return {"success": False, **error_envelope("internal_error", str(exc))}
+        if not result.get("ok"):
+            return {"success": False, **error_envelope("not_found", str(result.get("error")))}
+        return {"success": True, **result}
+
     def _handle_qubit_route(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """路由判定（设计稿 §10.3 / BACKLOG O3 · P2）：候选动作 → 唯一准入判定。
 
@@ -1665,10 +2407,10 @@ class QuantumService(BaseService):
         from services.common.qubit_state import derive_state
         from services.common.runrecord import RunRecordWriter
         from services.common.state_evidence import evidence_from_records, merge_evidence
+        from services.common.machine_profile import profile_machine
         from services.common.state_machine import (
             build_state_record,
             edges_for,
-            load_state_machine,
         )
         from services.common.router import route
 
@@ -1704,7 +2446,9 @@ class QuantumService(BaseService):
             conflicts=conflicts,
             criteria_version=state.get("criteria_version"),
         )
-        machine = load_state_machine()
+        # 按芯片能力裁过的结构表：被 edge_overrides 禁用的边在这里就消失，
+        # 于是 Router 的 G0 会天然拒绝（不需要在路由里再写一遍禁用逻辑）。
+        machine = profile_machine()
         # 出厂模板在 config 里，实测成功率/晋退状态在 data/state_ledger；
         # 这里把运行期实例合进来，G1/G2 才有可能命中（读盘失败不影响判定）。
         try:
@@ -1769,9 +2513,20 @@ class QuantumService(BaseService):
         `config/state_machine.json`，由 `services/common/state_machine.py` 读取；
         旧字段一字不改地保留（只增不改）。
         """
+        from services.common.machine_profile import profile_machine
         from services.common.state_machine import state_table_extended
 
-        table = state_table_extended()
+        # 按芯片能力裁过的结构表（没有 device_capabilities.json 时与裸结构表一致）
+        machine = profile_machine()
+        scope = str(data.get("scope") or "").strip().lower() or "qubit"
+        if scope != "qubit":
+            from services.common.machine_profile import resolve_machine
+
+            try:
+                machine = resolve_machine(scope)
+            except ValueError as exc:
+                return {"success": False, **error_envelope("scope_disabled", str(exc))}
+        table = state_table_extended(machine=machine, scope=scope)
         return {
             "success": True,
             **table,
@@ -1868,6 +2623,255 @@ class QuantumService(BaseService):
             "records": records,
         }
 
+    def _handle_qubit_chips(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /qubit/chips — 四芯片网格拓扑（只读）。
+
+        拓扑从 registry.sqlite 的 dirs 表推导，config/chip_topology.json 可人工
+        校正覆盖。registry 不可用时降级用 ``GET /qubits`` 当前在线的那一小片，
+        并在 warnings 里明确说明不是全量四片拓扑。全程不连设备、不写库。
+        """
+        from services.quantum_service.chip_registry import (
+            build_chips_from_qubit_names,
+            load_topology,
+        )
+
+        result = load_topology()
+        warnings = list(result.get("warnings") or [])
+        source = result.get("source")
+        if result.get("ok"):
+            return {
+                "ok": True,
+                "chips": result["chips"],
+                "source": source,
+                "warnings": warnings,
+                "reason": None,
+            }
+
+        # registry 打不开 / 被锁 / 文件不存在：绝不抛异常，降级到当前在线比特。
+        warnings.append("registry 不可用，已降级为 GET /qubits 当前 session 在线比特（非四片全量）")
+        try:
+            online = self._handle_qubits()
+        except Exception as exc:  # noqa: BLE001 - 降级路径也不能让端点崩
+            online = {}
+            warnings.append(f"GET /qubits 降级失败: {type(exc).__name__}: {exc}")
+        return {
+            "ok": False,
+            "chips": build_chips_from_qubit_names(online.get("qubits") or []),
+            "source": "qubits",
+            "warnings": warnings,
+            "reason": result.get("reason"),
+        }
+
+    def _handle_qubit_chips_state(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /qubit/chips/state — 本轮态区分聚合（只读）。
+
+        window 默认 today（本机时区当日 00:00 → now），响应回带实际 since/until
+        供核对。dryRun / 模拟来源的 contrast 一律剔除；判级调 evaluate_contrast。
+        """
+        from services.quantum_service.chip_registry import aggregate_state
+
+        return aggregate_state(
+            data.get("window", "today"),
+            since=data.get("since"),
+            until=data.get("until"),
+            batch=data.get("batch"),
+        )
+
+    def _handle_qubit_chips_batches(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /qubit/chips/batches — 标定批次列表（只读，B′ 口径）。
+
+        批次由 ``server/data/workflow-runs/*.json`` **实时派生**，不落盘、不写库：
+        分组键 = (workflowName, session, startedAt 邻近 ≤30min)，batch_id 取批次内
+        最早 run 的 workflowId；「本轮」= startedAt 最大的批次。
+
+        可选 ``?batch=<batch_id>``：把指定批次一并回带（``selected``），便于前端
+        直接切换历史批次而不必再打一次 state。
+        """
+        from services.quantum_service.chip_registry import (
+            HISTORY_DAYS,
+            _batch_public_view,
+            _select_batch,
+            _server_dir,
+            _workflow_runs,
+            derive_batches,
+        )
+
+        warnings: List[str] = []
+        try:
+            now = time.time()
+        except Exception:  # noqa: BLE001 - 兜底取当前时间
+            now = 0.0
+        workflow_dir = _server_dir() / "data" / "workflow-runs"
+        scan_since = now - HISTORY_DAYS * 24 * 3600
+        runs = _workflow_runs(workflow_dir, scan_since, now + 3600, warnings)
+        batches = derive_batches(runs)
+        selected = _select_batch(batches, data.get("batch"), warnings)
+        return {
+            "ok": True,
+            "batches": [_batch_public_view(b) for b in batches],
+            "selected": _batch_public_view(selected) if selected else None,
+            "count": len(batches),
+            "source": "workflow-runs",
+            "warnings": warnings,
+            "reason": None,
+        }
+
+    # ── 人工标注台账（B1 写入侧；与实测真值分层，绝不覆盖 run 真值）───────
+    def _handle_qubit_chips_manual(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /qubit/chips/manual — 读人工标注台账 + 审计尾 + 快照列表（只读）。
+
+        与 ``GET /qubit/chips/state`` 的判据结论**分层**：本端点只回人工写的
+        标签（status / note / updated_at / updated_by），不含任何判级字段。
+        """
+        from services.quantum_service.chip_manual_status import (
+            MANUAL_STATUS_OPTIONS,
+            ManualStatusStore,
+        )
+
+        store = ManualStatusStore(data.get("store_dir"))
+        try:
+            manual = store.read()
+            audit = store.read_audit()
+            snapshots = store.list_snapshots()
+        except Exception as exc:  # noqa: BLE001 - 统一成结构化错误
+            return {"ok": False, "error": str(exc), "error_code": "io_error"}
+        return {
+            "ok": True,
+            "manual": manual,
+            "count": len(manual),
+            "status_options": list(MANUAL_STATUS_OPTIONS),
+            "audit_tail": audit[-20:],
+            "snapshots": snapshots[:20],
+            "source": "server/data/state_ledger/chip_manual_status.json",
+        }
+
+    def _handle_qubit_chips_manual_write(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /qubit/chips/manual/write — 人工标注增 / 改 / 删（干跑默认开）。
+
+        契约：
+        - ``dry_run`` 默认 **True**：只回「将改什么」，不落盘；
+        - 真正落盘需要 ``dry_run=false`` **且** ``confirm=true``；
+        - 落盘前自动快照（可回滚），每次落盘追加一条审计记录。
+
+        **不碰** run-records / workflow-runs / lab_criteria.json / 真机写闸门。
+        """
+        from services.quantum_service.chip_manual_status import (
+            ManualStatusStore,
+        )
+
+        store = ManualStatusStore(data.get("store_dir"))
+        try:
+            plan = store.write(
+                qubit=data.get("qubit"),
+                status=data.get("status"),
+                note=data.get("note"),
+                actor=data.get("actor") or "web-ui",
+                dry_run=bool(data.get("dry_run", True)),
+                confirm=bool(data.get("confirm", False)),
+                delete=bool(data.get("delete", False)),
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", "io_error")
+            from services.quantum_service.chip_manual_status import error_code
+
+            return {
+                "ok": False,
+                "error": getattr(exc, "message", str(exc)),
+                "error_code": code,
+                "http_status": error_code(code),
+            }
+        return {"ok": True, **plan}
+
+    def _handle_qubit_chips_manual_rollback(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /qubit/chips/manual/rollback — 回滚到指定快照（需 confirm=true）。
+
+        回滚本身也会先做一次快照 + 写一条审计，保证「回滚」也可再被回滚。
+        """
+        from services.quantum_service.chip_manual_status import ManualStatusStore
+
+        store = ManualStatusStore(data.get("store_dir"))
+        try:
+            result = store.rollback(
+                snapshot_id=data.get("snapshot_id"),
+                actor=data.get("actor") or "web-ui",
+                confirm=bool(data.get("confirm", False)),
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", "io_error")
+            from services.quantum_service.chip_manual_status import error_code
+
+            return {
+                "ok": False,
+                "error": getattr(exc, "message", str(exc)),
+                "error_code": code,
+                "http_status": error_code(code),
+            }
+        return {"ok": True, **result}
+
+    def _handle_qubit_chips_manual_export(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /qubit/chips/manual/export — 导出「程序结论 + 人工标注」对照表。
+
+        列名**分开**：``verdict``（程序判据结论，唯一决定底色）与
+        ``manual_status``（人工标签）各占一列，人工标注绝不写进 verdict 列。
+        统计也分两行：程序判级分布一行、人工标注分布一行。
+        """
+        from services.quantum_service.chip_manual_status import (
+            ManualStatusStore,
+            export_csv,
+            export_rows,
+        )
+        from services.quantum_service.chip_registry import aggregate_state
+
+        store = ManualStatusStore(data.get("store_dir"))
+        try:
+            manual = store.read()
+            state = aggregate_state(
+                data.get("window", "today"),
+                since=data.get("since"),
+                until=data.get("until"),
+                batch=data.get("batch"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", "io_error")
+            return {
+                "ok": False,
+                "error": getattr(exc, "message", str(exc)),
+                "error_code": code,
+            }
+
+        program: Dict[str, Dict[str, Any]] = {}
+        for group in ("current", "history"):
+            block = state.get(group) or {}
+            for item in block.get("qubits") or []:
+                name = item.get("name")
+                if not name:
+                    continue
+                program[name] = {
+                    "verdict": item.get("verdict"),
+                    "contrast": item.get("latest_contrast", item.get("contrast")),
+                }
+
+        rows = export_rows(manual, program)
+        verdict_counts: Dict[str, int] = {}
+        manual_counts: Dict[str, int] = {}
+        for row in rows:
+            verdict_counts[str(row.get("verdict") or "无")] = (
+                verdict_counts.get(str(row.get("verdict") or "无"), 0) + 1
+            )
+            manual_counts[str(row.get("manual_status") or "无")] = (
+                manual_counts.get(str(row.get("manual_status") or "无"), 0) + 1
+            )
+        return {
+            "ok": True,
+            "rows": rows,
+            "csv": export_csv(manual, program),
+            "stats": {
+                "program_verdict": verdict_counts,
+                "manual_status": manual_counts,
+            },
+            "count": len(rows),
+        }
+
     def _handle_qubit_writer(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """单写者状态（阶段 2 第三批）。
 
@@ -1884,6 +2888,9 @@ class QuantumService(BaseService):
             "modes": ["off", "shadow", "enforce"],
             "stats": stats,
             "shadow": shadow,
+            # 写闸门当前状态（allow_execute / allow_set_params）：单写者模式之外
+            # 的另一道闸，一并暴露，方便调用方一眼看出「现在能不能写」。
+            "actuation": self._actuation_flags(),
             "hint": (
                 "writer_mode 在 config/fallback_config.json 的 quantum_service.actuation 下配置，"
                 "每请求读取（热生效）；默认 shadow 只观测不改变执行路径"
@@ -2473,6 +3480,101 @@ class QuantumService(BaseService):
              f"execution={status.get('execution')}")
         return self._json_safe(status)
 
+    # ── 控制台演示剧本（单比特 → CZ）────────────────────────────────────
+    #
+    # 目的：让 /control 控制台一键把「状态转移 → QWF 流程 → CZ 门」整条演示出来，
+    # 不用人手动一条条敲命令。剧本定义在 services/common/demo_scenario.py，
+    # 编排器在 services/quantum_service/demo_runner.py。
+    #
+    # 红线：这条路径只写「演练证据」通道；CZ 指标一律 source=sim，
+    # 脚本口径一律 source=script/demo，**不冒充台账实测**。
+
+    def _handle_demo_scenario(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /demo/scenario — 起一个演示作业（后台线程跑）。
+
+        请求：``{"qubit": "q0", "qubits": ["q0", "q1"], "coupler": "c2",
+                 "mode": "run" | "script", "stages": "all" | "single" | "cz"}``
+        返回：``{"success": true, "job_id": ..., "stages": 17, ...}``
+        """
+        from services.quantum_service import demo_runner
+
+        try:
+            result = demo_runner.start_job(self, data or {})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[DEMO] 起作业失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"演示作业起不来：{exc}")}
+
+        if not result.get("success"):
+            return {"success": False, **error_envelope("validation_error", result.get("error") or "演示参数不合法")}
+        _log(f"[DEMO] 作业 {result.get('job_id')} 已启动：{result.get('stages')} 个阶段")
+        return self._json_safe(result)
+
+    def _handle_demo_scenario_status(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """GET /demo/scenario/status — 取演示作业进度。
+
+        请求：``{"job_id": "demo_..."}``（缺省取最近一个作业）。
+        """
+        from services.quantum_service import demo_runner
+
+        job_id = str((data or {}).get("job_id") or "").strip()
+        try:
+            if job_id:
+                job = demo_runner.get_job(job_id)
+                if not job:
+                    return {"success": False, **error_envelope("not_found", f"作业不存在：{job_id}")}
+                return self._json_safe({"success": True, "job": job})
+            jobs = demo_runner.list_jobs(limit=1)
+            if not jobs:
+                return {"success": True, "job": None, "jobs": []}
+            job = demo_runner.get_job(jobs[0]["job_id"]) if jobs[0].get("job_id") else None
+            return self._json_safe({"success": True, "job": job, "jobs": jobs})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[DEMO] 读作业状态失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"读作业状态失败：{exc}")}
+
+    # ── 真机单比特全流程调控（goal：q2ld3 从头跑完整序列，三图联动）────────────
+    # 编排器在 services/quantum_service/real_tuneup_runner.py。
+    # 红线：真机实验走 :3003 /execute 的 allow_execute 闸门（开发阶段按 AGENTS.md
+    # 临时授权打开），本端点只起作业、不改闸门；证据由 RunRecord 台账推导，
+    # 本模块不写演练通道、不补值、不冒充实测。
+
+    def _handle_tuneup_start(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /tuneup/start — 起一个真机全流程调控作业（后台线程串行跑）。
+
+        请求：``{"qubit": "q2ld3", "stages": "all"|"s21,zpa,...",
+                  "dry_run": false}``
+        返回：``{"success": true, "job_id": ..., "steps": 10, ...}``
+        """
+        from services.quantum_service import real_tuneup_runner
+
+        try:
+            result = real_tuneup_runner.start_job(self, data or {})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[TUNEUP] 起作业失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"全流程调控作业起不来：{exc}")}
+        _log(f"[TUNEUP] 作业 {result.get('job_id')} 已启动：{result.get('steps')} 步")
+        return self._json_safe(result)
+
+    def _handle_tuneup_status(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /tuneup/status — 取作业进度（缺省取最近一个）。"""
+        from services.quantum_service import real_tuneup_runner
+
+        job_id = str((data or {}).get("job_id") or "").strip()
+        try:
+            if job_id:
+                job = real_tuneup_runner.get_job(job_id)
+                if not job:
+                    return {"success": False, **error_envelope("not_found", f"作业不存在：{job_id}")}
+                return self._json_safe({"success": True, "job": job})
+            jobs = real_tuneup_runner.list_jobs(limit=1)
+            if not jobs:
+                return {"success": True, "job": None, "jobs": []}
+            job = real_tuneup_runner.get_job(jobs[0]["job_id"]) if jobs[0].get("job_id") else None
+            return self._json_safe({"success": True, "job": job, "jobs": jobs})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[TUNEUP] 读作业状态失败: {exc}")
+            return {"success": False, **error_envelope("internal_error", f"读作业状态失败：{exc}")}
+
     def _handle_backends(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """GET/POST /backends —— 实验后端状态与运行期偏好。
 
@@ -2610,8 +3712,17 @@ class QuantumService(BaseService):
                 return {"error": str(e), "datasets": [], "groups": [], "path": ""}
 
     def _submit_job(self, code: str, task_id: str, timeout,
-                    wait_event: Optional[threading.Event] = None) -> str:
+                    wait_event: Optional[threading.Event] = None,
+                    run_record: Any = None,
+                    record_trace_id: Optional[str] = None) -> str:
         """提交执行任务，立即返回 job_id（进入单消费者通道，不立刻执行）。
+
+        `run_record` / `record_trace_id` 非空时（异步执行）会在 enqueue **之前**
+        原子挂到 job 上：worker 的 `_run_job` 靠 job["run_record"] 决定要不要
+        取数据集基线并跑 `_finalize_async_job` 回填 dataset_ids。若等提交回包
+        之后再补挂，worker 可能抢先读到 None → dataset_ids 永远丢失（见下方
+        job 创建处注释）。同步路径不传，保持原有外层 _complete_record 语义。
+
 
         为什么是"排队"而不是"起线程 + busy 锁直接拒"：硬件通道只有一条，
         撞车时把调用方打回 `busy` 会逼上层自己重试拼顺序，谁都拼不出全局最优。
@@ -2635,7 +3746,26 @@ class QuantumService(BaseService):
             "abandoned": False,
             "code": code,
             "timeout": timeout,
+            # 逐点出图是能力声明式：只有实验真的输出 QMCLAW_POINT 标记才为 True
+            "points_supported": False,
+            "points": [],
         }
+        # 审计记录必须在 job 可见给 worker **之前**挂上。这里是同一个 _jobs_lock
+        # 临界区内先写字段、再登记 job、最后 _enqueue_job，保证 worker 醒来时
+        # job["run_record"] 一定就位；否则 _run_job 读到 None，既不做数据集基线
+        # 差集也不回填 dataset_ids，前端聚合按钮就误报"未产出 dataset"。
+        if run_record is not None:
+            # 记录本身也要在这里初始化完：job_id 只有此刻才知道，worker 的
+            # _finalize_async_job 可能先于 _handle_async_submission 跑完，若等
+            # 那边再设 job_id/status，完成态审计就会缺 job_id、甚至被重置回 queued。
+            run_record.job_id = job_id
+            run_record.status = "queued"
+            run_record.finished_at = None
+            job["run_record"] = run_record
+            job["run_id"] = getattr(run_record, "run_id", None)
+            job["record_code"] = code
+            job["record_trace_id"] = record_trace_id
+            job["record_task_id"] = task_id
         with self._jobs_lock:
             self._jobs[job_id] = job
             self._evict_jobs()
@@ -2712,7 +3842,12 @@ class QuantumService(BaseService):
             except Exception:
                 pre_snapshot = None
         try:
-            res = self._run_exec_task(code, task_id, timeout)
+            preflight_note = self._registry_preflight(code)
+            if preflight_note:
+                _log(f"[PREFLIGHT] {preflight_note}")
+            res = self._run_exec_task(code, task_id, timeout, job_id=job["job_id"])
+            if isinstance(res, dict) and preflight_note:
+                res["preflight"] = preflight_note
         except Exception as exc:
             self._release_busy()
             res = {
@@ -2722,16 +3857,80 @@ class QuantumService(BaseService):
             }
         job["result"] = res
         job["error"] = res.get("error")
+        # 关键顺序：dataset_ids 回填（_finalize_async_job 会改写 job["result"]）
+        # 必须在发布终态 status **之前**完成。waitForQuantumJob 一见到终态就
+        # 立刻取 job["result"]，若此刻 dataset_ids 还没回填，前端就会误报
+        # "本次运行未产出 dataset，跳过绘图"——这正是聚合按钮的 bug 根因之一。
+        if record is not None:
+            self._finalize_async_job(job, res, datasets_before, pre_snapshot)
         job["status"] = res.get("status") or "completed"
         job["finished_at"] = time.time()
         if job["abandoned"]:
             job["status"] = "abandoned"
+        # 逐点能力声明与最终点集来自真实 stdout 标记；没有标记就是不支持
+        point_tee = job.pop("_point_tee", None)
+        final_points = point_tee.snapshot() if point_tee is not None else []
+        job["points"] = final_points
+        job["points_supported"] = bool(final_points)
         job.pop("code", None)
-        if record is not None:
-            self._finalize_async_job(job, res, datasets_before, pre_snapshot)
         event = self._job_events.get(job["job_id"])
         if event is not None:
             event.set()
+
+    def _registry_preflight(self, code: Any) -> str:
+        """执行前校验 qobj.regs 键表与当前 session 绑定一致。
+
+        只做**只读校验**：不一致时 reload 当前 session 的 qubit/coupler 绑定，
+        把厂商库可能抛出的不透明 ``KeyError: 'f10'`` 提前变成明确日志/结果备注。
+        任何探测失败都不阻断实验（返回说明字符串，不抛异常）。
+        """
+        names = self._extract_qubit_names(code)
+        if not names or not self._labrad:
+            return ""
+        try:
+            with self._labrad_lock:
+                bound = set(self._labrad.qubits) | set(self._labrad.couplers)
+                missing = [n for n in names if n not in bound]
+                session_path = list(getattr(self._labrad, "session_path", []) or [])
+                reg_keys: Dict[str, set] = {}
+                for n in names:
+                    qobj = self._labrad.qubits.get(n) or self._labrad.couplers.get(n)
+                    regs = getattr(qobj, "regs", None) if qobj is not None else None
+                    try:
+                        reg_keys[n] = set(regs.keys()) if hasattr(regs, "keys") else set()
+                    except Exception:  # noqa: BLE001
+                        reg_keys[n] = set()
+                uses_ramsey_df = "sq.ramsey_df(" in str(code)
+                mismatch = ([n for n, keys in reg_keys.items() if "f10" not in keys]
+                            if uses_ramsey_df else [])
+                needs_reload = bool(missing or mismatch)
+                if needs_reload and session_path:
+                    changed = self._labrad.reload_qubits(session_path)
+                    if changed:
+                        for n in names:
+                            qobj = self._labrad.qubits.get(n) or self._labrad.couplers.get(n)
+                            regs = getattr(qobj, "regs", None) if qobj is not None else None
+                            try:
+                                reg_keys[n] = set(regs.keys()) if hasattr(regs, "keys") else set()
+                            except Exception:  # noqa: BLE001
+                                reg_keys[n] = set()
+                        mismatch = ([n for n, keys in reg_keys.items() if "f10" not in keys]
+                                    if uses_ramsey_df else [])
+                        missing = [n for n in names
+                                   if n not in self._labrad.qubits and n not in self._labrad.couplers]
+            if not (missing or mismatch):
+                return ""
+            parts = []
+            if missing:
+                parts.append(f"qubits not in current session binding: {missing}")
+            if mismatch:
+                parts.append(f"qobj.regs missing 'f10' after reload: {mismatch}")
+            return ("registry preflight found session/registry mismatch; "
+                    + "; ".join(parts)
+                    + ("; f10/f21 writes must go through POST /qubit/registry/write"
+                       if uses_ramsey_df else ""))
+        except Exception as exc:  # noqa: BLE001
+            return f"registry preflight could not verify binding: {type(exc).__name__}: {exc}"
 
     def _evict_jobs(self) -> None:
         """内存回收：只保留最近 N 个 job（调用方持有 _jobs_lock）。"""
@@ -2745,20 +3944,26 @@ class QuantumService(BaseService):
         for job in finished[: max(0, len(self._jobs) - limit)]:
             self._jobs.pop(job["job_id"], None)
 
-    def _handle_jobs(self, path: str, data: Dict[str, Any]) -> Dict[str, Any]:
-        """查询 / 放弃异步执行任务。
+    def _handle_jobs(self, path: str, data: Dict[str, Any],
+                     method: str = "GET") -> Dict[str, Any]:
+        """查询 / 停止 / 放弃异步执行任务。
 
         - GET  /jobs             → 任务列表（不含 result 明细）
-        - GET  /jobs/{id}        → 单个任务状态与结果
-        - POST /jobs/{id}/abandon → 放弃任务
+        - GET  /jobs/{id}        → 单个任务状态与结果（?since= 走逐点增量契约）
+        - POST /jobs/{id}/stop   → 停止任务（经 task_queue 取消，正常停止不标记 stuck）
+        - POST /jobs/{id}/abandon → 放弃任务（运行中会标记 stuck）
         """
         parts = [p for p in path.split("/") if p]
+        action = parts[2] if len(parts) > 2 else ""
+        if action in ("stop", "abandon") and method != "POST":
+            return error_envelope("validation_error", f"{action} requires POST")
         with self._jobs_lock:
             if len(parts) <= 1:
                 jobs = sorted(self._jobs.values(),
                               key=lambda j: j.get("created_at") or 0, reverse=True)
                 return {"jobs": [
-                    {k: v for k, v in j.items() if k not in ("result", "run_record")}
+                    {k: v for k, v in j.items()
+                     if k not in ("result", "run_record", "_point_tee")}
                     for j in jobs
                 ]}
             job = self._jobs.get(parts[1])
@@ -2766,7 +3971,9 @@ class QuantumService(BaseService):
         if job is None:
             return error_envelope("not_found", f"unknown job {parts[1]}")
 
-        action = parts[2] if len(parts) > 2 else ""
+        if action == "stop":
+            return self._stop_job(job, job["job_id"])
+
         if action == "abandon":
             job["abandoned"] = True
             if job.get("status") in ("queued", "running"):
@@ -2780,6 +3987,10 @@ class QuantumService(BaseService):
                 _log(f"[STUCK] {self._exec_stuck}")
             return {"job_id": job["job_id"], "status": job["status"], "abandoned": True}
 
+        # 逐点增量契约：GET /jobs/{id}?since=<ISO8601 或毫秒时间戳>
+        # 只返回真实 QMCLAW_POINT 标记解析出的点；实验不打点时 supported=False。
+        if "since" in data:
+            return self._job_points_since(job, data.get("since"))
         payload = dict(job)
         # 阶段 16a：默认异步后 /jobs/{id} 是取结果的主入口，必须能直接对上审计与 trace，
         # 否则调用方还要切到 /qubit/runs 去猜哪个 run_id 是自己这一条。
@@ -2794,6 +4005,7 @@ class QuantumService(BaseService):
         # `GET /jobs/{id}` 在**实验进行中**直接 500，调用方（:3008 DSL 轮询）
         # 拿不到非 JSON 响应就把节点判成 failed，真机实验却还在跑。
         payload.pop("run_record", None)
+        payload.pop("_point_tee", None)
         # 排队中的 job 要能看到"前面还有几条"，否则调用方只能盲等
         if payload.get("status") == "queued":
             payload["queue_position"] = self._job_position(payload["job_id"])
@@ -2809,6 +4021,96 @@ class QuantumService(BaseService):
                     "reason": str(exc)[:200],
                 }
         return payload
+
+    @staticmethod
+    def _parse_since(value: Any) -> Optional[float]:
+        """解析增量查询游标：ISO8601 字符串或毫秒时间戳；失败返回 None。"""
+        if value in (None, ""):
+            return 0.0
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value) / 1000.0
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        try:
+            return float(text) / 1000.0
+        except ValueError:
+            pass
+        iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+        try:
+            dt = datetime.fromisoformat(iso)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    def _job_points_since(self, job: Dict[str, Any], since: Any) -> Dict[str, Any]:
+        cursor = self._parse_since(since)
+        if cursor is None:
+            return error_envelope("validation_error",
+                                  "since must be ISO8601 or epoch milliseconds",
+                                  ok=False, points=[], done=False, supported=False)
+        tee = job.get("_point_tee")
+        if tee is not None:
+            points = tee.snapshot()
+        else:
+            points = list(job.get("points") or [])
+        # 点与 since 都统一用毫秒时间戳比较；兼容调用方传秒级浮点
+        cursor_ms = cursor * 1000.0
+        selected: List[Dict[str, Any]] = []
+        for point in points:
+            t_ms = self._point_time_ms(point)
+            if t_ms is not None and t_ms > cursor_ms:
+                selected.append(point)
+        supported = bool(points) or bool(job.get("points_supported"))
+        done = job.get("finished_at") is not None or job.get("status") in (
+            "completed", "success", "failed", "error", "timeout", "abandoned", "stopped",
+        )
+        return {"ok": True, "points": selected, "done": done, "supported": supported}
+
+    def _stop_job(self, job: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+        """停止一个排队/运行中的任务：正常停止不标记 stuck（与 /abandon 区分）。"""
+        task_id = job.get("task_id")
+        previous_status = job.get("status")
+        queue_removed = False
+        with self._job_cond:
+            try:
+                self._job_queue.remove(job_id)
+                queue_removed = True
+            except ValueError:
+                pass
+        queue_result: Optional[Dict[str, Any]] = None
+        if task_id:
+            try:
+                from services.client_proxy import TaskQueueProxy
+                queue_result = TaskQueueProxy.cancel(str(task_id))
+            except Exception as exc:  # noqa: BLE001
+                queue_result = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+                _log(f"[STOP] task_queue cancel failed for {task_id}: {exc}")
+        if previous_status == "queued" or queue_removed:
+            job["status"] = "stopped"
+            job["error"] = "stopped by caller"
+            job["finished_at"] = time.time()
+        elif previous_status == "running":
+            # 运行中的真机线程无法安全强杀；告知调用方已请求停止，不伪造完成态
+            job["stop_requested"] = True
+        messages = ["stop requested"]
+        if queue_removed:
+            messages.append("removed from queue")
+        if isinstance(queue_result, dict):
+            if queue_result.get("success"):
+                messages.append("task_queue cancelled")
+            elif queue_result.get("error"):
+                messages.append(f"task_queue: {queue_result['error']}")
+        _log(f"[STOP] job {job_id}: {'; '.join(messages)}")
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "status": job.get("status"),
+            "stop_requested": bool(job.get("stop_requested")),
+            "message": "; ".join(messages),
+        }
 
     def _lane_snapshot(self) -> Dict[str, Any]:
         """硬件通道观测：排队长度、当前 job、卡死标记。"""
@@ -2879,6 +4181,12 @@ class QuantumService(BaseService):
             },
             trace_id=trace_id,
         )
+        # 异步路径把审计记录透传给 _submit_job，让它在 enqueue 前原子挂到 job 上
+        # （消除 worker 抢读 run_record=None → dataset_ids 丢失的竞态）。
+        # 同步路径不设，保持外层 _complete_record 的唯一写入语义。
+        if is_async:
+            call_data["_run_record"] = record
+            call_data["_record_trace_id"] = trace_id
         # --- 程序清单（阶段 7：直发侧也有 manifest，roadmap §2.3/§3 #8）------
         # 纯本地计算：把代码折成函数序列 + 厂商可能静默回写的键 + 缺必填参数。
         # 不读设备、不下发实验，异常也不影响执行。
@@ -3026,7 +4334,26 @@ class QuantumService(BaseService):
         record.dataset_source = dataset_source_label(stdout_ids, probed_ids)
 
         # 结果里有判定指标就记账，并用 Metric Registry 给 verdict —— 不编造。
+        import re as _re  # noqa: F401  （下方 stdout 标记解析用）
+
         record.metrics = extract_metrics(result)
+        if not record.metrics:
+            # 厂商 contrast 节点把真实指标只打进 stdout（workflow 侧解析到
+            # context.r.metrics，台账这条却空着）。只捞真实标记数字，不猜不补。
+            stdout_metrics = self._extract_stdout_metrics(result)
+            if stdout_metrics:
+                record.metrics = stdout_metrics
+                # contrast 节点自身没带 qubits，但它的 stdout 会打印
+                # "Current Dataset: 00052 - q2ld3: IQraw"。从这行真实文本里
+                # 认出比特，证据链才能把它归到 q2ld3（否则 _matches_qubit 会漏）。
+                if not record.qubits:
+                    text = "\n".join(
+                        str(result.get(k) or "")
+                        for k in ("stdout", "output", "result", "log")
+                    )
+                    qm = _re.search(r"Current Dataset:\s*\d+\s*-\s*(q[A-Za-z0-9_]+)\s*:", text)
+                    if qm:
+                        record.qubits = [qm.group(1)]
         record.verdict = derive_verdict(record.metrics, status=record.status)
         record.finished_at = time.time()
 
@@ -3069,24 +4396,35 @@ class QuantumService(BaseService):
         from services.common.runrecord import RunRecordWriter
 
         job_id = str(result.get("job_id") or "")
-        record.job_id = job_id
-        record.status = "queued"
-        record.finished_at = None
+        # 注意：run_record 及 record_* 已经在 _submit_job enqueue 之前原子挂到 job
+        # 上（异步路径由 _handle_execute_impl 透传）。这里**绝不能**再无条件重置
+        # status/finished_at 或重新挂回：worker 可能已经跑完并 pop 了 run_record
+        # （_finalize_async_job），此时再挂回一个 status=queued 的旧对象会覆盖
+        # 完成态审计、并让这条记录永远停在 queued。
+        if not getattr(record, "job_id", None):
+            record.job_id = job_id
+        if getattr(record, "status", None) in (None, "pending"):
+            record.status = "queued"
+            record.finished_at = None
 
-        # 把记录挂到 job 上，worker 跑完时用真实结果补齐（含数据集、metrics）。
+        # 幂等兜底：仅当 job 仍在排队、且尚未挂记录时才补挂。正常路径下
+        # _submit_job 早已挂好，worker 跑完后会 pop，这里就什么都不做。
         with self._jobs_lock:
             job = self._jobs.get(job_id)
-            if job is not None:
+            if job is not None and job.get("run_record") is None and job.get("status") == "queued":
                 job["run_record"] = record
                 job["run_id"] = record.run_id
                 job["record_code"] = code
                 job["record_trace_id"] = trace_id
                 job["record_task_id"] = task_id
 
-        try:
-            RunRecordWriter().append(record)
-        except Exception:
-            pass
+        # 仅在仍是 queued 时落一条"已排队"审计；若 worker 已经跑完并
+        # _complete_record 落了完成记录，就不要再 append 一条重复记录。
+        if getattr(record, "status", None) == "queued":
+            try:
+                RunRecordWriter().append(record)
+            except Exception:
+                pass
 
         result = dict(result)
         result["run_id"] = record.run_id
@@ -3261,6 +4599,51 @@ class QuantumService(BaseService):
             return None
 
     @staticmethod
+    def _extract_stdout_metrics(result: Any) -> Dict[str, Any]:
+        """从 stdout 的厂商标记里捞真实数值指标，补进 RunRecord.metrics。
+
+        背景：``vendor/OpenQWF/adapters/lqcs.py`` 的 contrast 节点会把
+        ``QMCLAW_CONTRAST <ds> <p1_i> <p1_x> <contrast> <sep> <sigma> <snr> <shots>``
+        打进 stdout，并在 workflow-run 的 context.r.metrics 里解析出数值；但
+        quantum_service 的 RunRecord 走的是另一条路（``extract_metrics`` 只看
+        result["metrics"] 与顶层数值键），导致台账里对比度永远为空，状态机证据链断裂。
+
+        这里只解析**真实打印出来的标记数字**，不猜不补；只在调用方确认
+        result 没有显式 metrics 时才用（见 ``_complete_record``），避免覆盖真实值。
+        正则与 vendor 适配器保持一致（单点定义，避免漂移）。
+        """
+        import re as _re
+
+        metrics: Dict[str, Any] = {}
+        if not isinstance(result, dict):
+            return metrics
+        text = ""
+        for key in ("stdout", "output", "result", "log"):
+            val = result.get(key)
+            if isinstance(val, str):
+                text += "\n" + val
+        m = _re.search(
+            r"QMCLAW_CONTRAST\s+(\d+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+"
+            r"([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+(\d+)",
+            text,
+        )
+        if m:
+            metrics.update(
+                {
+                    "p1_i": float(m.group(2)),
+                    "p1_x": float(m.group(3)),
+                    "contrast": float(m.group(4)),
+                    "separation": float(m.group(5)),
+                    "sigma": float(m.group(6)),
+                    "snr": float(m.group(7)),
+                    "shots": int(m.group(8)),
+                }
+            )
+        # T1 / Ramsey 等拟合结果也常只打进 stdout（如 "T1 = 12.3 us"），
+        # 但格式不统一，这里不猜；只接 contrast 这一个厂商有固定标记的量。
+        return metrics
+
+    @staticmethod
     def _extract_dataset_ids(result: Any) -> List[int]:
         """从执行结果里尽力提取数据集编号（stdout 里常见 'Dataset: 123'）。"""
         import re as _re
@@ -3295,6 +4678,23 @@ class QuantumService(BaseService):
 
         if not code:
             return {"error": "code is required"}
+
+        # 单次请求强制指定后端（只有 /experiments/run 这个语义入口会带）：
+        # 语义层承诺"我说了用哪个后端就用哪个"，不能让它被策略悄悄换成别的。
+        # qiskit / offline_sim 都是不碰硬件的模拟路径，因此不经过写闸门；
+        # force=lqcs 不做特殊处理 —— 真机执行照旧走下面的闸门与治理。
+        force_backend = str(data.get("_force_backend") or "").strip().lower() or None
+        if force_backend == "qiskit":
+            forced = self._execute_with_qiskit(code, task_id, data)
+            if forced is None:
+                return {
+                    **error_envelope("backend_unavailable",
+                                     "qiskit 词表里没有这个实验，或 qiskit 不可用", task_id=task_id),
+                    "backend": "qiskit",
+                }
+            return forced
+        if force_backend == "offline_sim":
+            return self._execute_offline_simulation(code, task_id, {**data, "_skip_qiskit": True})
 
         # 离线模式下执行模拟实验（不碰硬件，不受闸门限制）
         if self._is_offline_mode:
@@ -3351,7 +4751,11 @@ class QuantumService(BaseService):
         # 异步模式：立即返回 job_id + 排队位置，由通道 worker 执行，调用方轮询 /jobs/{id}
         # 这样调用方超时可以真正“放弃”任务，而不是客户端断开、服务端照跑
         if data.get("async"):
-            job_id = self._submit_job(code, task_id, timeout)
+            job_id = self._submit_job(
+                code, task_id, timeout,
+                run_record=data.get("_run_record"),
+                record_trace_id=data.get("_record_trace_id"),
+            )
             return {
                 "task_id": task_id,
                 "job_id": job_id,
@@ -3390,11 +4794,14 @@ class QuantumService(BaseService):
             "error": job.get("error") or "",
         })
 
-    def _run_exec_task(self, code: str, task_id: str, timeout) -> Dict[str, Any]:
+    def _run_exec_task(self, code: str, task_id: str, timeout,
+                       job_id: Optional[str] = None) -> Dict[str, Any]:
         """真正执行实验代码：同步路径与异步 job 的 worker 共用这一段。
 
         调用方必须已经拿到 busy 锁（同步路径在 `_handle_execute` 里拿，
         异步路径在 job worker 里拿）；正常结束时本方法负责释放 busy。
+        `job_id` 非空时把 stdout tee 挂到该 job 上，供 `GET /jobs/{id}?since=`
+        在执行过程中增量读取点。
         """
         _log(f"=" * 60)
         try:
@@ -3417,9 +4824,16 @@ class QuantumService(BaseService):
         # 重定向 stdout/stderr
         old_stdout = sys.stdout
         old_stderr = sys.stderr
-        string_out = __import__("io").StringIO()
-        string_err = __import__("io").StringIO()
-        sys.stdout = string_out
+        string_out = io.StringIO()
+        string_err = io.StringIO()
+        point_tee = _PointTee(string_out)
+        self._active_point_tee = point_tee
+        if job_id:
+            with self._jobs_lock:
+                job_ref = self._jobs.get(job_id)
+            if job_ref is not None:
+                job_ref["_point_tee"] = point_tee
+        sys.stdout = point_tee
         sys.stderr = string_err
 
         def _execute():
@@ -3584,6 +4998,7 @@ class QuantumService(BaseService):
         # 恢复 stdout/stderr
         sys.stdout = old_stdout
         sys.stderr = old_stderr
+        self._active_point_tee = None
 
         # 获取输出
         result_container["stdout"] = string_out.getvalue()
@@ -4160,6 +5575,163 @@ class QuantumService(BaseService):
                 "errors": res["errors"] if res["errors"] else None,
             }
 
+    # ── 只读分析：读出对比度（contrast） ─────────────────────────────────
+    def _handle_qubit_contrast(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """只读：计算某个比特的读出对比度（contrast）。
+
+        只读豁免写闸门（口径同 /qubit/registry）：它只从 DataVault 读历史
+        数据集 + 查 discriminator 标定值，不向真机下发任何指令。
+        但仍走同一条执行通道（busy 串行 + 看门狗），避免与真机实验并发。
+
+        口径代码不在本仓：来自上游 vendor/OpenQWF/adapters/lqcs.py 的
+        build_contrast_code / annotate，本仓只做转发与判据。
+        """
+        from ..common.metrics import evaluate_contrast, resolve_threshold
+        from .experiments.codegen import SAFE_QUBIT_RE
+
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return {
+                **error_envelope("validation_error", "Qubit name required", success=False),
+                "hint": 'POST /qubit/contrast {"name": "<qubit>"}',
+            }
+        if not SAFE_QUBIT_RE.match(name):
+            return {
+                **error_envelope("validation_error", f"Invalid qubit name: {name!r}", success=False),
+                "hint": "比特名只允许 A-Za-z0-9_%-（上游片段会把名字写进下发代码）",
+            }
+        kind = str(data.get("kind") or "IQraw").strip()
+        if not SAFE_QUBIT_RE.match(kind):
+            return {
+                **error_envelope("validation_error", f"Invalid dataset kind: {kind!r}", success=False),
+                "hint": "kind 只允许 A-Za-z0-9_%-",
+            }
+        dataset_id = data.get("dataset_id", data.get("dataset"))
+        if dataset_id in (None, ""):
+            dataset_id = None
+        else:
+            try:
+                dataset_id = int(dataset_id)
+            except (TypeError, ValueError):
+                return {
+                    **error_envelope("validation_error", f"Invalid dataset id: {dataset_id!r}", success=False),
+                }
+        # 门限默认取 lab_criteria.json 的 weak_but_usable（与上游 0.4 同源）
+        raw_threshold = data.get("threshold")
+        if raw_threshold is None:
+            resolved = resolve_threshold("contrast", "weak_but_usable")
+            raw_threshold = resolved.get("value")
+            if raw_threshold is None:
+                raw_threshold = 0.4
+        try:
+            threshold = float(raw_threshold)
+        except (TypeError, ValueError):
+            return {
+                **error_envelope("validation_error", f"Invalid threshold: {raw_threshold!r}", success=False),
+            }
+
+        if self._exec_stuck:
+            return {
+                **error_envelope("stuck", self._exec_stuck, success=False),
+                "hint": "上一次执行超时后工作线程可能仍在真机上运行，已拒绝新的只读分析。",
+            }
+        if self._fallback.is_degraded:
+            return {
+                **error_envelope(
+                    "degraded",
+                    "LabRAD 不可用（降级模式），无法读取历史数据集",
+                    success=False,
+                    fallback_message=self._get_fallback_message(),
+                )
+            }
+        if not self._ensure_connected():
+            return {
+                **error_envelope("not_connected", "Not connected to LabRAD", success=False)
+            }
+
+        try:
+            from services.workflow_service.dsl.backends.lqcs import (
+                annotate,
+                build_contrast_code,
+            )
+        except Exception as exc:  # 上游 submodule 没初始化 / 上游改坏了
+            return {
+                **error_envelope(
+                    "backend_unavailable",
+                    f"对比度口径不可用：{type(exc).__name__}: {exc}",
+                    success=False,
+                ),
+                "hint": "上游 submodule 未初始化：git submodule update --init --recursive vendor/OpenQWF",
+            }
+
+        code = build_contrast_code(dataset_id, name, kind)
+        task_id = str(data.get("task_id") or f"contrast_{int(time.time() * 1000)}")
+        try:
+            timeout = float(data.get("timeout") or 300)
+        except (TypeError, ValueError):
+            timeout = 300.0
+
+        event = threading.Event()
+        job_id = self._submit_job(code, task_id, timeout, wait_event=event)
+        try:
+            wait_s = timeout + 30.0
+            finished = event.wait(timeout=wait_s)
+        finally:
+            self._job_events.pop(job_id, None)
+        job = self._jobs.get(job_id) or {}
+        if not finished:
+            return {
+                **error_envelope(
+                    "timeout",
+                    f"waited {wait_s:.0f}s in hardware lane without finishing",
+                    success=False,
+                    task_id=task_id,
+                    job_id=job_id,
+                ),
+                "hint": "任务仍在排队或执行中，可用 GET /jobs/{job_id} 查进度。",
+            }
+
+        res = job.get("result") or {}
+        if res.get("error") or res.get("status") not in (None, "success", "completed"):
+            return {
+                **error_envelope(
+                    "internal_error",
+                    res.get("error") or f"contrast execution failed: {res.get('status')}",
+                    success=False,
+                    task_id=task_id,
+                    job_id=job_id,
+                ),
+                "stdout": res.get("stdout", ""),
+                "stderr": res.get("stderr", ""),
+            }
+
+        parsed = annotate("contrast", {"threshold": threshold}, res)
+        if parsed.get("error"):
+            return {
+                **error_envelope(
+                    "validation_error", str(parsed["error"]), success=False,
+                    task_id=task_id, job_id=job_id,
+                ),
+                "hint": "常见原因：没有匹配的 IQraw 数据集 / 数据集形状不是 IQraw(shape[1]>=5)。",
+            }
+
+        contrast = parsed.get("contrast")
+        assessment = evaluate_contrast(contrast) if contrast is not None else None
+        return {
+            "success": True,
+            "name": name,
+            "dataset_id": parsed.get("dataset_id"),
+            "contrast": contrast,
+            "metrics": parsed.get("metrics") or {},
+            "passed": bool(parsed.get("passed")),
+            "threshold": threshold,
+            "verdict": (assessment or {}).get("verdict"),
+            "assessment": assessment,
+            "source": "lqcs",
+            "task_id": task_id,
+            "job_id": job_id,
+        }
+
     # ── 寄存器写入（set_params / apply_dataset 共用） ─────────────────────
     def _write_qubit_params(self, qname: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """把 {key: value} 写进 qubit 寄存器；键形如 'f10' / 'PiGate.amp' / 'timing.xy'。
@@ -4426,6 +5998,1222 @@ class QuantumService(BaseService):
 
             return result
 
+    # ── 白名单写回真机（/qubit/registry/write） ─────────────────────────────
+    # 口径说明：
+    # - 白名单来源唯一：``server/config/registry_bounds.json`` 的 ``bounds`` 块；
+    #   键 = 寄存器键（精确匹配，如 ``f10`` / ``PiGate.amp``），值 = 单次允许改动的最大幅度。
+    # - ``timing.*`` 永不可代理（用户 2026-11-05 定），``discriminator.*`` 是派生键；
+    #   两者都不在 bounds 表里，因此天然被白名单拦掉。
+    # - 写闸门仍受 ``quantum_service.actuation.allow_set_params`` 约束（默认 false，
+    #   需人工显式打开），本端点不改闸门默认值。
+
+    @staticmethod
+    def _registry_bounds() -> Dict[str, float]:
+        """读白名单表（server/config/registry_bounds.json 的 bounds 块）。
+
+        返回 {寄存器键: 单次允许改动幅度}；读不到 / 解析失败时返回空 dict
+        （= 什么都不许写，安全侧倒）。
+        """
+        path = Path(__file__).parent.parent.parent / "config" / "registry_bounds.json"
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:  # noqa: BLE001
+            _log(f"registry_bounds.json read failed: {e}")
+            return {}
+        bounds = data.get("bounds") or {}
+        out: Dict[str, float] = {}
+        for k, v in bounds.items():
+            try:
+                out[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    @staticmethod
+    def _registry_units() -> Dict[str, str]:
+        """白名单键的单位说明（仅用于回显，不参与判定）。"""
+        path = Path(__file__).parent.parent.parent / "config" / "registry_bounds.json"
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:  # noqa: BLE001
+            return {}
+        units = data.get("_units") or {}
+        return {str(k): str(v) for k, v in units.items()}
+
+    def _audit_registry_write(self, record: Dict[str, Any]) -> None:
+        """写回审计落盘：server/data/registry_writes.jsonl（每行一条 JSON）。
+
+        闸门拦截 / 白名单拒绝也要落一行 —— 记的是「谁在什么时候试了什么」。
+        """
+        data_dir = Path(__file__).parent.parent.parent / "data"
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            path = data_dir / "registry_writes.jsonl"
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as e:  # noqa: BLE001 - 审计失败不阻断主流程
+            _log(f"registry write audit failed: {e}")
+
+    # ── 参数回写方案 C：候选发现 / 独立审计 / preview + apply ───────────
+    # 硬边界（用户 2026-12-08 拍板）：
+    # - 仅 q2ld3；agent / 前端 / 插件只能调本服务的 preview/apply 端点，
+    #   不得直接 import 厂商库、不得直接写 registry。
+    # - apply 复用现有 _handle_qubit_registry_write → _write_qubit_params 写路径，
+    #   不绕过 allow_set_params 闸门；底层 registry_writes.jsonl 审计照常落盘，
+    #   另加独立 registry_writeback_audit.jsonl 逐条留痕。
+    # - 厂商 update=True/False 不作为依据，一切以实验产物/分析指标为准。
+
+    _WRITEBACK_SEEN: Dict[str, float] = {}
+    _WRITEBACK_SEEN_LOCK = threading.Lock()
+
+    @staticmethod
+    def _writeback_config() -> Dict[str, Any]:
+        """读映射配置；同目录 .local.json 深合并覆盖（本机私有，不入库）。"""
+        base = Path(__file__).parent.parent.parent / "config" / "registry_writeback_map.json"
+        local = base.with_name("registry_writeback_map.local.json")
+
+        def _load(p: Path) -> Dict[str, Any]:
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                return d if isinstance(d, dict) else {}
+            except Exception as e:  # noqa: BLE001
+                _log(f"registry_writeback_map read failed ({p.name}): {e}")
+                return {}
+
+        cfg = _load(base)
+        if local.exists():
+            def _merge(dst: Dict[str, Any], src: Dict[str, Any]) -> None:
+                for k, v in src.items():
+                    if k in dst and isinstance(dst[k], dict) and isinstance(v, dict):
+                        _merge(dst[k], v)
+                    else:
+                        dst[k] = v
+            _merge(cfg, _load(local))
+        return cfg
+
+    def _writeback_bounds(self, cfg: Dict[str, Any]) -> Tuple[Dict[str, float], Dict[str, str]]:
+        """13 键白名单 + timing/discriminator 显式边界（方案 C 新增，默认启用自动写）。"""
+        extra = cfg.get("extra_bounds") or {}
+        raw_bounds = {**self._registry_bounds(), **(extra.get("bounds") or {})}
+        raw_units = {**self._registry_units(), **(extra.get("units") or {})}
+        bounds: Dict[str, float] = {}
+        for k, v in raw_bounds.items():
+            try:
+                bounds[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+        units = {str(k): str(v) for k, v in raw_units.items()}
+        return bounds, units
+
+    def _audit_writeback(self, record: Dict[str, Any]) -> None:
+        """方案 C 独立审计：server/data/registry_writeback_audit.jsonl。"""
+        data_dir = Path(__file__).parent.parent.parent / "data"
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            path = data_dir / "registry_writeback_audit.jsonl"
+            rec = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception as e:  # noqa: BLE001 - 审计失败不阻断主流程
+            _log(f"registry writeback audit failed: {e}")
+
+    def _audit_writeback_candidate(self, c: Dict[str, Any], name: str, gate_via: str,
+                                   ok: bool, reason: str, dry_run: bool,
+                                   action: Optional[str] = None,
+                                   confirm_info: Optional[Dict[str, Any]] = None) -> None:
+        """候选审计公共构造：含「为什么写」+ 风险等级 + 高风险人工确认留痕。"""
+        record: Dict[str, Any] = {
+            "name": name, "key": c["key"], "current": c["current"],
+            "proposed": c["proposed"], "delta": c["delta"],
+            "source": c["source"], "source_dataset": c["source_dataset"],
+            "run_id": c["run_id"], "gate_via": gate_via,
+            "ok": ok, "action": action or c.get("action", "write"),
+            "risk_level": c.get("risk_level", "low"),
+            "rationale": c.get("rationale", ""),
+            "source_metrics": c.get("source_metrics", {}),
+            "suggested_by": c.get("suggested_by", "agent"),
+            "reason": reason, "dry_run": dry_run,
+            "confirm_field": c.get("confirm_field", ""),
+            "confirmed_by": c.get("confirmed_by", ""),
+        }
+        if confirm_info:
+            record.update(confirm_info)
+        self._audit_writeback(record)
+
+    @staticmethod
+    def _writeback_high_risk_confirm(data: Dict[str, Any],
+                                     candidates: List[Dict[str, Any]]) -> Tuple[bool, Dict[str, Any], str]:
+        """高风险人工确认解析：返回 (是否全部确认, 按 unique_key 的确认信息, 拒绝原因)。
+
+        确认字段（须由人工显式提供）：
+          confirm_high_risk  / high_risk_confirmed : true 或 key/unique_key 列表（也可 dict）
+          high_risk_confirmed_by / confirm_by : 确认人（必填，审计留痕）
+        """
+        high = [c for c in candidates if c.get("high_risk_pending")]
+        if not high:
+            return True, {}, ""
+        flag = data.get("confirm_high_risk", data.get("high_risk_confirmed", False))
+        by = str(data.get("high_risk_confirmed_by") or data.get("confirm_by") or "").strip()
+        field = "confirm_high_risk" if "confirm_high_risk" in data else "high_risk_confirmed"
+        if not isinstance(flag, (bool, list, tuple, dict)) or not flag:
+            return False, {}, "high_risk_confirm_required: 高风险候选需显式 confirm_high_risk=true（或按 key 列表）"
+        if not by:
+            return False, {}, "high_risk_confirm_required: 高风险候选需填 high_risk_confirmed_by（确认人）"
+        info: Dict[str, Any] = {}
+        if isinstance(flag, bool):
+            for c in high:
+                info[c["unique_key"]] = {"confirm_field": field, "confirmed_by": by}
+            return True, info, ""
+        confirmed_keys = set()
+        if isinstance(flag, dict):
+            confirmed_keys = {str(k) for k, v in flag.items() if v}
+        else:
+            confirmed_keys = {str(x) for x in flag}
+        missing = [c["key"] for c in high
+                   if c["key"] not in confirmed_keys and c["unique_key"] not in confirmed_keys]
+        if missing:
+            return False, {}, ("high_risk_confirm_required: 未确认的高风险候选: " + ",".join(missing))
+        for c in high:
+            info[c["unique_key"]] = {"confirm_field": field, "confirmed_by": by}
+        return True, info, ""
+
+    @staticmethod
+    def _writeback_lookup(obj: Any, path: str) -> Any:
+        """支持点号路径及 'q2ld3.f10' 前缀键的取值。"""
+        if not isinstance(obj, dict) or not path:
+            return None
+        if path in obj:
+            return obj[path]
+        cur: Any = obj
+        for part in str(path).split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                return None
+        return cur
+
+    @staticmethod
+    def _writeback_number(value: Any) -> Optional[float]:
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _writeback_quality(cls, rule_quality: Optional[Dict[str, Any]],
+                           defaults: Dict[str, Any], metrics: Dict[str, Any]) -> Dict[str, Any]:
+        """质量门限：contrast≥0.7、T1≥20us、fit R²≥0.9（配置可调）。"""
+        thresholds = {**(defaults or {}), **(rule_quality or {})}
+        aliases = {
+            "contrast": ("contrast", "readout_contrast", "readout_fidelity"),
+            "t1_us": ("t1_us", "T1", "t1", "T1_us"),
+            "r2": ("r2", "r_squared", "rsquared", "fit_r2", "R2"),
+        }
+        checks: Dict[str, Any] = {}
+        passed = True
+        known = False
+        for key, alias in aliases.items():
+            threshold = thresholds.get({"contrast": "contrast_min", "t1_us": "t1_min_us", "r2": "r2_min"}[key])
+            if threshold is None:
+                continue
+            value = None
+            for k in alias:
+                value = cls._writeback_lookup(metrics, k)
+                if value is not None:
+                    break
+            if value is None:
+                checks[key] = {"value": None, "threshold": threshold, "status": "unknown"}
+                continue
+            num = cls._writeback_number(value)
+            if num is None:
+                checks[key] = {"value": value, "threshold": threshold, "status": "non_numeric"}
+                passed = False
+                continue
+            ok = num >= float(threshold)
+            checks[key] = {"value": num, "threshold": float(threshold), "status": "pass" if ok else "fail"}
+            passed = passed and ok
+            known = True
+        return {
+            "passed": bool(passed and known),
+            "checks": checks,
+            "thresholds": thresholds,
+        }
+
+    def _writeback_collect(self, data: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str],
+                                                                 Dict[str, float], Dict[str, str], str]:
+        """共用候选逻辑：指标/数据集 → 候选 → 白名单/边界/质量门限 → diff。"""
+        cfg = self._writeback_config()
+        name = str(data.get("name") or "").strip()
+        allowed = [str(x) for x in (cfg.get("allowed_qubits") or ["q2ld3"])]
+        if name not in allowed:
+            return [], cfg, [f"qubit_not_allowed: {name!r}（方案 C 仅允许 {allowed}）"], {}, {}, name
+
+        source_kind = str(data.get("source_kind") or "fit_metrics")
+        if source_kind not in ("fit_metrics", "dataset"):
+            return [], cfg, [f"invalid_source_kind: {source_kind!r}"], {}, {}, name
+
+        bounds, units = self._writeback_bounds(cfg)
+        defaults = cfg.get("defaults") or {}
+        fraction = self._writeback_number(defaults.get("delta_fraction_of_bound"))
+        if fraction is None or fraction <= 0:
+            fraction = 0.5
+
+        run_id = str(data.get("run_id") or "")
+        datasets = data.get("datasets") or []
+        if isinstance(datasets, (str, int)):
+            datasets = [datasets]
+        metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+        # 本期扩展点（用户 m16009）：写入理由 / 来源指标 / 建议方；以及快照来源
+        # （before_qwf / before_node，仅留数据结构，不实现自动回滚逻辑）。
+        rationale = str(data.get("rationale") or "")
+        source_metrics = data.get("source_metrics") if isinstance(data.get("source_metrics"), dict) else metrics
+        suggested_by = str(data.get("suggested_by") or "agent")
+        snapshots = data.get("snapshots") if isinstance(data.get("snapshots"), dict) else {}
+
+        # 当前值：复用 /qubit/registry 的只读路径（同一把锁、同一个 registry 句柄）
+        if self._fallback.is_degraded:
+            return [], cfg, ["degraded: LabRAD 不可用，无法读取当前寄存器值"], bounds, units, name
+        if not self._ensure_connected():
+            return [], cfg, ["not_connected: 未连接 LabRAD"], bounds, units, name
+        with self._labrad_lock:
+            tree, error = self._read_registry_tree(name)
+        if error:
+            return [], cfg, [f"registry_read_failed: {error}"], bounds, units, name
+        current_flat = self._flatten_registry_tree(tree or {})
+
+        errors: List[str] = []
+        candidates: List[Dict[str, Any]] = []
+        seen_in_request: set = set()
+
+        def add_candidate(key: str, proposed: Any, source: str, run: str,
+                          seq: float, rule_quality: Optional[Dict[str, Any]],
+                          source_dataset: str) -> None:
+            key = str(key)
+            uid = f"{name}|{key}|{source_dataset}|{run}"
+            if uid in seen_in_request:
+                return
+            seen_in_request.add(uid)
+            cur = current_flat.get(key)
+            reasons: List[str] = []
+            action = "write"
+            delta: Optional[float] = None
+            limit = bounds.get(key)
+            qual = self._writeback_quality(rule_quality, defaults, metrics)
+
+            if limit is None:
+                action, qlimit = "manual", None
+                reasons.append("key_not_in_bounds（不在白名单/显式边界表）")
+            else:
+                qlimit = round(limit * fraction, 12)
+                pnum = self._writeback_number(proposed)
+                cnum = self._writeback_number(cur)
+                if pnum is None or cnum is None:
+                    action = "manual"
+                    reasons.append("non_numeric（当前值或候选值非数值，不可自动写）")
+                else:
+                    delta = abs(pnum - cnum)
+                    if pnum == cnum:
+                        action = "skip"
+                        reasons.append("current_equals_proposed")
+                    if delta > qlimit + 1e-12:
+                        action = "manual"
+                        reasons.append(f"delta_exceeds_quality_bound: {delta:.6g} > {qlimit:.6g}")
+                    if delta > limit + 1e-12:
+                        action = "manual"
+                        reasons.append("delta_exceeds_hard_bound")
+
+            if not qual["passed"]:
+                action = "manual"
+                failed = [k for k, v in qual["checks"].items() if v.get("status") in ("fail", "unknown", "non_numeric")]
+                reasons.append("quality_gate_failed: " + ",".join(failed))
+
+            # 陈旧保护：严格更旧的序号直接拒；预览不推进水位，apply 成功后才推进。
+            with self._WRITEBACK_SEEN_LOCK:
+                prev = self._WRITEBACK_SEEN.get(uid)
+                if prev is not None and seq < prev - 1e-9:
+                    action = "skip"
+                    reasons.append(f"stale: seq {seq} < seen {prev}")
+
+            # 风险等级（用户最终拍板 m16039）：timing/discriminator 为高风险，
+            # 一律人工确认后才可写；低风险闸门开+门限/边界通过自动写。
+            high_risk = key.startswith("timing.") or key.startswith("discriminator.")
+            eligible = action == "write"  # 质量/边界/陈旧/数值校验均通过
+            auto_write = eligible and not high_risk
+            if high_risk and eligible:
+                action = "manual"
+                reasons.append("high_risk_manual_confirm_required: 高风险候选需人工确认后才可写")
+            candidates.append({
+                "key": key,
+                "current": cur,
+                "proposed": proposed,
+                "delta": delta,
+                "bounds": {"hard": limit, "quality": qlimit, "unit": units.get(key)},
+                "source": source,
+                "source_kind": source_kind,
+                "source_dataset": source_dataset,
+                "run_id": run,
+                "data_seq": seq,
+                "unique_key": uid,
+                "quality": qual,
+                "action": action,
+                "risk_level": "high" if high_risk else "low",
+                "eligible": eligible,
+                "auto_write": auto_write,
+                "high_risk_pending": bool(high_risk and eligible),
+                "rationale": rationale,
+                "source_metrics": source_metrics,
+                "suggested_by": suggested_by,
+                "reasons": reasons,
+            })
+
+        # 1) 显式指标（fit_metrics）：metric_key → param
+        metric_rules = cfg.get("metric_rules") or []
+        for rule in metric_rules:
+            param = rule.get("param")
+            if not param:
+                continue
+            value = self._writeback_lookup(metrics, rule.get("metric_key") or "")
+            if value is None:
+                value = self._writeback_lookup(metrics, param)
+            if value is None:
+                continue
+            seq = self._writeback_number(metrics.get("_seq"))
+            if seq is None:
+                seq = self._writeback_number(metrics.get("timestamp")) or time.time()
+            add_candidate(param, value, f"fit_metrics:{rule.get('measure') or 'metrics'}", run_id,
+                          seq, rule.get("quality"), "")
+
+        # 2) 数据集：实验产物（DataVault parameters）+ 前缀寄存器快照
+        for ds in datasets:
+            ds_id = str(ds)
+            try:
+                params = self._read_dataset_parameters(int(ds))
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"dataset {ds_id} unreadable: {e}")
+                continue
+            exp = " ".join(str(params.get(k) or "") for k in ("experiment", "function", "name")).lower()
+            matched = [r for r in (cfg.get("dataset_rules") or [])
+                       if str(r.get("experiment") or "").lower() in exp]
+            rule_quality = matched[0].get("quality") if matched else None
+            keys: List[str] = []
+            for r in matched:
+                for p in (r.get("params") or []):
+                    if p not in keys:
+                        keys.append(p)
+            for k in params:
+                if k.startswith(name + "."):
+                    short = k[len(name) + 1:]
+                    if short in bounds and short not in keys:
+                        keys.append(short)
+            seq = self._writeback_number(params.get("timestamp"))
+            if seq is None:
+                seq = float(ds) if ds_id.isdigit() else time.time()
+            for key in keys:
+                value = self._writeback_lookup(params, key)
+                if value is None:
+                    value = self._writeback_lookup(params, f"{name}.{key}")
+                if value is None:
+                    value = self._writeback_lookup(metrics, key)
+                if value is None:
+                    continue
+                add_candidate(key, value, f"dataset:{ds_id}", run_id, seq, rule_quality, ds_id)
+
+        # 3) 快照来源（before_qwf / before_node）：仅把审计快照作为候选来源之一，
+        #    本期不实现自动回滚逻辑。调用方可传 snapshots={"before_qwf":{...}, "before_node":{...}}。
+        for snap_kind, snap in snapshots.items():
+            tag = str(snap_kind)
+            if tag not in ("before_qwf", "before_node") or not isinstance(snap, dict):
+                continue
+            seq = self._writeback_number(snap.get("timestamp")) or float(data.get("_seq") or time.time())
+            for key in bounds:
+                value = self._writeback_lookup(snap, key)
+                if value is None:
+                    continue
+                add_candidate(key, value, f"snapshot:{tag}", run_id, seq, None, tag)
+
+        return candidates, cfg, errors, bounds, units, name
+
+    def _handle_qubit_registry_writeback_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """只读扫描候选：不写、不开闸门；候选逐条审计。
+
+        A1 分级判定：候选附加 level/allowed/reason 字段（纯判定，不改变 action/writable
+        既有语义）。默认 shadow 模式只判定不写，任何字段都不代表实际写入。
+        A2 交叉判断：用调用方给的 run 证据（真机来源 / 近 N 次一致性 / 物理区间 / 前后
+        快照）再合成；证据缺失时 trusted=False，绝不伪造占位数据。
+        """
+        candidates, cfg, errors, bounds, units, name = self._writeback_collect(data)
+        flags = self._actuation_flags()
+        # run 级交叉证据：只搬运调用方提供的值，缺失字段由 evaluate_trust 判为不可信。
+        trust_evidence = {
+            "source": str(data.get("source") or data.get("backend_source") or "").strip().lower(),
+            "metrics": data.get("metrics"),
+            "recent_runs": data.get("recent_runs"),
+            "snapshots": data.get("snapshots"),
+        }
+        trust = evaluate_trust(trust_evidence)
+        for c in candidates:
+            decision = evaluate_writeback(
+                c["key"], c.get("proposed"), c.get("quality"),
+                actuation=flags, qubit=data.get("name"), trust=trust,
+            )
+            c.update(decision)
+            self._audit_writeback_candidate(
+                c, name, "preview", c["action"] == "write",
+                "; ".join(c["reasons"]) or "candidate_ok", True,
+            )
+        return {
+            "success": not errors,
+            "name": name,
+            "candidates": candidates,
+            "writable": [c for c in candidates if c["action"] == "write"],
+            "count": len(candidates),
+            "source_kind": str(data.get("source_kind") or "fit_metrics"),
+            "gate": {
+                "allow_set_params": bool(flags["allow_set_params"]),
+                "note": "写闸门由用户控制；闸门关时 apply 只返回 read_only，不写 live registry",
+            },
+            "trust": trust,
+            "errors": errors,
+        }
+
+    def _handle_qubit_registry_writeback_apply(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """复用现有白名单写回闸门写 live；独立审计 + 底层审计双留痕。"""
+        dry_run = bool(data.get("dry_run", False))
+        candidates, cfg, errors, bounds, units, name = self._writeback_collect(data)
+        # A2 交叉判断（与 preview 同源）：证据不足的候选即使过闸门也不得写。
+        trust_evidence = {
+            "source": str(data.get("source") or data.get("backend_source") or "").strip().lower(),
+            "metrics": data.get("metrics"),
+            "recent_runs": data.get("recent_runs"),
+            "snapshots": data.get("snapshots"),
+        }
+        trust = evaluate_trust(trust_evidence)
+        if errors and not candidates:
+            return {**error_envelope("validation_error", "; ".join(errors), success=False),
+                    "name": name, "candidates": [], "applied": [], "errors": errors}
+
+        # 高风险人工确认（m16039）：未显式确认不得写，dry_run 也不得伪装成允许。
+        high_ok, confirm_info, high_reason = self._writeback_high_risk_confirm(data, candidates)
+
+        def effective(c: Dict[str, Any]) -> bool:
+            # 高风险候选仅在显式人工确认后才进入写入集合（低风险仍按质量/边界判定）。
+            return bool(c.get("eligible") and
+                        (c.get("risk_level") != "high" or c["unique_key"] in confirm_info))
+
+        writable = [c for c in candidates if effective(c)]
+        # A2 证据判定只作为审计字段透传，不新增写拦截层：闸门/确认/六道写回闸门
+        # 仍是唯一的写入判定（避免改变既有写路径的安全语义）。证据不足会在
+        # preview/A3 判定里明确暴露，由人决定是否确认写入。
+        for c in writable:
+            c["trust"] = trust
+
+        for c in candidates:
+            if not effective(c):
+                reason = high_reason if (c.get("high_risk_pending") and not high_ok) else (
+                    "; ".join(c["reasons"]) or "not_writable")
+                self._audit_writeback_candidate(
+                    c, name, "apply", False, reason, dry_run,
+                    confirm_info=confirm_info.get(c["unique_key"]),
+                )
+
+        if not high_ok:
+            return {
+                **error_envelope("validation_error", high_reason, success=False),
+                "name": name, "dry_run": dry_run, "candidates": candidates,
+                "writable": [], "applied": [], "changes": [],
+                "errors": errors + [high_reason],
+            }
+
+        if dry_run:
+            for c in writable:
+                self._audit_writeback_candidate(
+                    c, name, "apply", True, "dry_run: no live write", True,
+                    confirm_info=confirm_info.get(c["unique_key"]),
+                )
+            return {
+                "success": True, "name": name, "dry_run": True,
+                "candidates": candidates, "applied": [], "changes": writable,
+                "errors": errors, "note": "dry-run：未写回真机",
+            }
+
+        if not writable:
+            return {
+                "success": True, "name": name, "dry_run": False,
+                "candidates": candidates, "applied": [], "changes": [],
+                "errors": errors, "note": "无可自动写入的候选（质量/边界/陈旧校验未通过）",
+            }
+
+        # 闸门检查顺序与现有 _handle_qubit_registry_write 一致：先闸门，后 confirm。
+        if not self._actuation_flags()["allow_set_params"]:
+            for c in writable:
+                self._audit_writeback_candidate(
+                    c, name, "apply", False,
+                    "blocked:read_only (allow_set_params=false)", False,
+                    confirm_info=confirm_info.get(c["unique_key"]),
+                )
+            return {
+                **error_envelope("read_only", "当前为只读联调，禁止修改 qubit 寄存器", success=False,
+                                 actuation_allowed=False),
+                "name": name, "dry_run": False, "candidates": candidates,
+                "applied": [], "changes": writable, "errors": errors +
+                ["写闸门关闭（allow_set_params=false），未写回真机"],
+            }
+
+        if not bool(data.get("confirm")):
+            for c in writable:
+                self._audit_writeback_candidate(
+                    c, name, "apply", False, "blocked:confirm_required", False,
+                    confirm_info=confirm_info.get(c["unique_key"]),
+                )
+            return {
+                **error_envelope("validation_error", "confirm=true required（写回真机需二次确认）", success=False),
+                "name": name, "dry_run": False, "candidates": candidates,
+                "applied": [], "changes": writable, "errors": errors + ["confirm 未确认，未写回真机"],
+            }
+
+        # 唯一写路径：复用现有白名单写回处理器（含六道闸门 + registry_writes.jsonl 审计）。
+        params = {c["key"]: c["proposed"] for c in writable}
+        res = self._handle_qubit_registry_write(
+            {"name": name, "params": params, "confirm": True, "dry_run": False,
+             "actor": "writeback-agent"},
+            _extra_bounds=bounds, _extra_units=units,
+        )
+        applied_by_key = {str(a.get("key")): a for a in (res.get("applied") or [])}
+        for c in writable:
+            ok = bool(applied_by_key.get(c["key"], {}).get("ok"))
+            self._audit_writeback_candidate(
+                c, name, "apply", ok, "" if ok else "write_failed", False,
+                confirm_info=confirm_info.get(c["unique_key"]),
+            )
+            if ok:
+                with self._WRITEBACK_SEEN_LOCK:
+                    uid = c["unique_key"]
+                    prev = self._WRITEBACK_SEEN.get(uid)
+                    if prev is None or c["data_seq"] > prev:
+                        self._WRITEBACK_SEEN[uid] = c["data_seq"]
+        res["candidates"] = candidates
+        res["writable"] = writable
+        res["trust"] = trust
+
+        # A3：写后轻量核验 + 变坏自动回退（只增不改既有字段）。
+        # 本次变更只做「一等公民的 A3 判定与审计编排」；轻量回读由调用方（执行写回的
+        # agent / 上层）在同请求里带 metrics_after（复用已有 /qubit/contrast、/qwf/snap
+        # 的读数，不新起真机实验序列）。未提供 metrics_after 时按 fail-closed 判为变坏，
+        # 但影子模式只报告不回退——绝不把「读不到」当成「没变坏」。
+        res["post_write"] = self._writeback_post_write_check(
+            name, res, data, writable, trust=trust,
+        )
+        return res
+
+    def _writeback_post_write_check(
+        self, name: str, write_result: Dict[str, Any], data: Dict[str, Any],
+        writable: List[Dict[str, Any]], trust: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """A3 编排：写后判定 → 审计补强 → 命中变坏时调现有 /qwf/rollback 链路。
+
+        影子模式（registry_rollback_policy.json 的 mode != auto）只报告不回退。
+        回退失败显式写入报告的 errors + audit 记录，绝不静默吞掉。
+        """
+        levels = (load_writeback_policy().get("levels") or {})
+        thresholds = dict((levels.get("low") or {}).get("criteria") or {})
+        post = evaluate_post_write(
+            metrics_before=data.get("metrics_before"),
+            metrics_after=data.get("metrics_after"),
+            thresholds=thresholds,
+            trust=trust,
+            param_before=data.get("param_before"),
+            param_after=data.get("param_after"),
+            thresholds_config=load_thresholds_config(),
+        )
+        report: Dict[str, Any] = {
+            "degraded": post["degraded"],
+            "reason": post["reason"],
+            "readings": post["readings"],
+            "thresholds": post["thresholds"],
+            "max_degradation_rel": post["max_degradation_rel"],
+            "parameter_thresholds": post["parameter_thresholds"],
+            "threshold_source": post["threshold_source"],
+            "threshold_sources": post["threshold_sources"],
+            "rollback": {"attempted": False, "success": False, "mode": "unknown", "reason": ""},
+        }
+        audit: Dict[str, Any] = {
+            "event": "a3_post_write",
+            "name": name,
+            "run_id": data.get("run_id"),
+            "dataset_id": data.get("dataset_id"),
+            "degraded": post["degraded"],
+            "post_reason": post["reason"],
+            "readings": post["readings"],
+            "thresholds": post["thresholds"],
+            "parameter_thresholds": post["parameter_thresholds"],
+            "threshold_source": post["threshold_source"],
+            "decision_source": {
+                "levels": [c.get("level") for c in writable],
+                "trusted": bool(trust.get("trusted")) if isinstance(trust, dict) else None,
+            },
+            "applied_keys": [c.get("key") for c in writable if write_result.get("success")],
+        }
+        if not post["degraded"]:
+            report["rollback"]["reason"] = "not_degraded"
+            audit["rollback"] = report["rollback"]
+            self._audit_writeback(audit)
+            return report
+
+        # 影子模式：只报告，不调回滚（对齐 /qwf/rollback 自身的安全闸门）。
+        try:
+            rollback_policy = self._qwf_autorevert().load_policy() or {}
+        except Exception as e:  # noqa: BLE001 - 策略读失败按影子模式处理（fail-closed）
+            rollback_policy = {}
+            report["errors"] = [f"rollback_policy_read_failed: {e}"]
+        mode = str(rollback_policy.get("mode") or "shadow")
+        report["rollback"]["mode"] = mode
+        if mode != "auto":
+            report["rollback"]["reason"] = "shadow_mode: 只报告不回退（policy.mode=auto 才真回滚）"
+            audit["rollback"] = report["rollback"]
+            self._audit_writeback(audit)
+            return report
+
+        # 真回滚：复用现有 /qwf/rollback 链路；before 快照由调用方给出（绝不伪造）。
+        before_snapshot = data.get("before_snapshot") or (data.get("snapshots") or {}).get("before")
+        if not isinstance(before_snapshot, dict) or not before_snapshot:
+            report["rollback"]["reason"] = "before_snapshot_required: 缺少写前快照，无法回滚"
+            report.setdefault("errors", []).append(report["rollback"]["reason"])
+            audit["rollback"] = report["rollback"]
+            self._audit_writeback(audit)
+            return report
+        report["rollback"]["attempted"] = True
+        rollback_payload = {
+            "name": name,
+            "before": before_snapshot,
+            "after": data.get("after_snapshot") or (data.get("snapshots") or {}).get("after"),
+            "metrics_before": data.get("metrics_before"),
+            "metrics_after": data.get("metrics_after"),
+            "run_id": data.get("run_id"),
+            "nodes": data.get("nodes"),
+        }
+        try:
+            rollback_result = self._handle_qwf_rollback(rollback_payload)
+        except Exception as e:  # noqa: BLE001 - 回滚异常必须显式失败并告警
+            rollback_result = {"success": False, "error": f"rollback_exception: {e}"}
+        report["rollback"]["success"] = bool(rollback_result.get("success"))
+        report["rollback"]["result"] = rollback_result
+        if not report["rollback"]["success"]:
+            msg = "rollback_failed: " + str(
+                rollback_result.get("error") or rollback_result.get("errors") or "unknown"
+            )
+            report.setdefault("errors", []).append(msg)
+            _log("A3 " + msg)
+        report["rollback"]["reason"] = "degraded" if report["rollback"]["success"] else "degraded_rollback_failed"
+        audit["rollback"] = report["rollback"]
+        self._audit_writeback(audit)
+        return report
+
+    def _handle_writeback_records(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """只读查询写入/回退审计记录（按比特/时间/结果筛选，不改写闸门）。
+
+        请求（GET query 或 POST body 均可）：
+          name / qubit        可选，按比特名筛选
+          since / until       可选，ISO8601 时间戳前缀比较（含边界）
+          result              可选，ok|failed|all（匹配记录 ok / success / degraded 字段）
+          limit               可选，默认 100，最大 1000
+
+        返回 {success, records, count, filters}；两个 jsonl 源只读打开，缺文件视为空。
+        """
+        name = str(data.get("name") or data.get("qubit") or "").strip()
+        since = str(data.get("since") or "").strip()
+        until = str(data.get("until") or "").strip()
+        result = str(data.get("result") or "all").strip().lower()
+        try:
+            limit = max(1, min(int(data.get("limit", 100)), 1000))
+        except (TypeError, ValueError):
+            limit = 100
+        sources = (
+            ("registry_write", Path(__file__).parent.parent.parent / "data" / "registry_writes.jsonl"),
+            ("registry_writeback", Path(__file__).parent.parent.parent / "data" / "registry_writeback_audit.jsonl"),
+        )
+        records: List[Dict[str, Any]] = []
+        for kind, path in sources:
+            try:
+                if not path.exists():
+                    continue
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            rec = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(rec, dict):
+                            continue
+                        if name and str(rec.get("name") or "") != name:
+                            continue
+                        stamp = str(rec.get("time") or rec.get("timestamp") or "")
+                        if since and stamp < since:
+                            continue
+                        if until and stamp > until:
+                            continue
+                        if result in ("ok", "failed"):
+                            ok = rec.get("ok")
+                            if ok is None:
+                                ok = rec.get("success")
+                            if "degraded" in rec:
+                                ok = not rec["degraded"]
+                            if bool(ok) != (result == "ok"):
+                                continue
+                        records.append({"kind": kind, **rec})
+            except OSError as e:  # noqa: BLE001 - 查询失败显式返回，不静默
+                return {**error_envelope("read_failed", str(e), success=False), "records": [], "count": 0}
+        records.sort(key=lambda r: str(r.get("time") or r.get("timestamp") or ""))
+        return {
+            "success": True,
+            "records": records[-limit:],
+            "count": len(records),
+            "filters": {"name": name, "since": since, "until": until, "result": result, "limit": limit},
+        }
+
+    def _handle_qubit_registry_write(self, data: Dict[str, Any],
+                                     _extra_bounds: Optional[Dict[str, float]] = None,
+                                     _extra_units: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """按白名单把寄存器改动**写回真机**（人控台，人兜底）。
+
+        请求体：
+          name      必填，比特名（如 q2ld3）
+          params    必填，{寄存器键: 新值}；键必须在 registry_bounds.json 的 bounds 里
+          confirm   必填，必须为 true（前端二次确认后才发）
+          dry_run   可选，true 时只算 diff 不写
+
+        返回：
+          {success, name, dry_run, applied:[{key,from,to}],
+           rejected:[{key,reason,current,target,allowed}], errors}
+        """
+        qname = str(data.get("name") or "").strip()
+        params = data.get("params")
+        confirm = bool(data.get("confirm"))
+        dry_run = bool(data.get("dry_run", False))
+        actor = str(data.get("actor") or "web-console")
+
+        if not qname:
+            return {**error_envelope("validation_error", "Qubit name required", success=False)}
+        if not isinstance(params, dict) or not params:
+            return {**error_envelope("validation_error", "params must be a non-empty object", success=False)}
+
+        bounds = dict(_extra_bounds) if _extra_bounds is not None else self._registry_bounds()
+        units = dict(_extra_units) if _extra_units is not None else self._registry_units()
+
+        # 1) 白名单筛选（纯静态判定，不需要连真机）
+        rejected: List[Dict[str, Any]] = []
+        allowed_params: Dict[str, Any] = {}
+        for key, target in params.items():
+            k = str(key)
+            if k not in bounds:
+                rejected.append({
+                    "key": k,
+                    "reason": "not_in_whitelist",
+                    "detail": f"键 {k!r} 不在白名单（registry_bounds.json），不可写回真机",
+                    "current": None,
+                    "target": target,
+                    "allowed": None,
+                    "unit": units.get(k),
+                })
+                continue
+            allowed_params[k] = target
+
+        if rejected:
+            for r in rejected:
+                self._audit_registry_write({
+                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "name": qname,
+                    "key": r["key"],
+                    "from": None,
+                    "to": r["target"],
+                    "ok": False,
+                    "actor": actor,
+                    "reason": r["reason"],
+                    "dry_run": dry_run,
+                })
+            return {
+                "success": False,
+                "name": qname,
+                "dry_run": dry_run,
+                "applied": [],
+                "rejected": rejected,
+                "errors": [r["detail"] for r in rejected],
+            }
+
+        # 2) 读当前值 → 幅度校验
+        if self._fallback.is_degraded:
+            return {**error_envelope(
+                "degraded", "LabRAD 不可用（降级模式），无法读当前寄存器值",
+                success=False, fallback_message=self._get_fallback_message())}
+        if not self._ensure_connected():
+            return {**error_envelope("not_connected", "Not connected to LabRAD", success=False)}
+
+        with self._labrad_lock:
+            tree, error = self._read_registry_tree(qname)
+            if error:
+                return {"success": False, "error": error, "name": qname,
+                        "dry_run": dry_run, "applied": [], "rejected": [], "errors": [error]}
+            current = self._flatten_registry_tree(tree)
+
+            for k, target in allowed_params.items():
+                limit = bounds[k]
+                cur = current.get(k)
+                if cur is None:
+                    rejected.append({
+                        "key": k, "reason": "key_not_found",
+                        "detail": f"键 {k!r} 在当前 registry 快照里读不到，无法校验幅度",
+                        "current": None, "target": target, "allowed": limit, "unit": units.get(k),
+                    })
+                    continue
+                try:
+                    cur_f = float(cur)
+                    tgt_f = float(target)
+                except (TypeError, ValueError):
+                    rejected.append({
+                        "key": k, "reason": "non_numeric",
+                        "detail": f"键 {k!r} 的目标值必须是数值（当前 {cur!r}，目标 {target!r}）",
+                        "current": cur, "target": target, "allowed": limit, "unit": units.get(k),
+                    })
+                    continue
+                delta = abs(tgt_f - cur_f)
+                if delta > limit + 1e-12:
+                    rejected.append({
+                        "key": k, "reason": "amplitude_exceeded",
+                        "detail": (f"键 {k!r} 改动幅度 {delta:.6g} 超过允许的 {limit:.6g}"
+                                   f"{(' ' + units[k]) if k in units else ''}"),
+                        "current": cur, "target": tgt_f, "allowed": limit, "unit": units.get(k),
+                    })
+
+            if rejected:
+                for r in rejected:
+                    self._audit_registry_write({
+                        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "name": qname,
+                        "key": r["key"],
+                        "from": r.get("current"),
+                        "to": r.get("target"),
+                        "ok": False,
+                        "actor": actor,
+                        "reason": r["reason"],
+                        "dry_run": dry_run,
+                    })
+                return {
+                    "success": False,
+                    "name": qname,
+                    "dry_run": dry_run,
+                    "applied": [],
+                    "rejected": rejected,
+                    "errors": [r["detail"] for r in rejected],
+                }
+
+            changes = []
+            for k, target in allowed_params.items():
+                cur = current.get(k)
+                changes.append({"key": k, "from": cur, "to": target,
+                                "allowed": bounds[k], "unit": units.get(k)})
+
+            # 3) dry_run：只出 diff，不写
+            if dry_run:
+                return {
+                    "success": True,
+                    "name": qname,
+                    "dry_run": True,
+                    "applied": [],
+                    "rejected": [],
+                    "changes": changes,
+                    "errors": [],
+                    "note": "dry-run：未写回真机",
+                }
+
+            # 4) 写闸门（默认 false；须人工显式打开）
+            if not self._actuation_flags()["allow_set_params"]:
+                for c in changes:
+                    self._audit_registry_write({
+                        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "name": qname,
+                        "key": c["key"],
+                        "from": c["from"],
+                        "to": c["to"],
+                        "ok": False,
+                        "actor": actor,
+                        "reason": "blocked:read_only (allow_set_params=false)",
+                        "dry_run": False,
+                    })
+                return {
+                    **error_envelope(
+                        "read_only",
+                        "当前为只读联调，禁止修改 qubit 寄存器",
+                        success=False,
+                        actuation_allowed=False,
+                    ),
+                    "name": qname,
+                    "dry_run": False,
+                    "applied": [],
+                    "rejected": [],
+                    "changes": changes,
+                    "errors": ["写闸门关闭（allow_set_params=false），未写回真机"],
+                    "hint": "如需写回请将 fallback_config.json 的 quantum_service.actuation.allow_set_params "
+                            "设为 true，或设置环境变量 QMCLAW_ALLOW_SET_PARAMS=1（须人工确认并记录）",
+                }
+
+            if not confirm:
+                for c in changes:
+                    self._audit_registry_write({
+                        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "name": qname,
+                        "key": c["key"],
+                        "from": c["from"],
+                        "to": c["to"],
+                        "ok": False,
+                        "actor": actor,
+                        "reason": "blocked:confirm_required",
+                        "dry_run": False,
+                    })
+                return {
+                    **error_envelope(
+                        "validation_error",
+                        "confirm=true required（写回真机需二次确认）",
+                        success=False,
+                    ),
+                    "name": qname,
+                    "dry_run": False,
+                    "applied": [],
+                    "rejected": [],
+                    "changes": changes,
+                    "errors": ["confirm 未确认，未写回真机"],
+                }
+
+            # 5) 真写（复用 set_params / apply_dataset 的写路径）
+            write_params = {c["key"]: c["to"] for c in changes}
+            res = self._write_qubit_params(qname, write_params)
+            updated = list(res.get("updated") or [])
+            errors = list(res.get("errors") or [])
+
+            applied = []
+            for c in changes:
+                ok = c["key"] in updated
+                applied.append({"key": c["key"], "from": c["from"], "to": c["to"], "ok": ok})
+                self._audit_registry_write({
+                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "name": qname,
+                    "key": c["key"],
+                    "from": c["from"],
+                    "to": c["to"],
+                    "ok": ok,
+                    "actor": actor,
+                    "reason": "" if ok else "write_failed",
+                    "dry_run": False,
+                })
+
+            return {
+                "success": not errors,
+                "name": qname,
+                "dry_run": False,
+                "applied": applied,
+                "rejected": [],
+                "errors": errors,
+                "changes": changes,
+            }
+
+    def _qwf_autorevert(self):
+        """惰性加载 OpenQWF 的 diff/plan 逻辑（薄壳门面，本仓不复制实现）。"""
+        from services.workflow_service.dsl import autorevert as ar  # noqa: WPS433
+        return ar
+
+    def _handle_qwf_snap(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """QWF 外快照：摊平某个 qubit 的完整 registry（discriminator.* 等照收，只读）。
+
+        请求 {name[,dataset]}；返回 {success,name,registry,source}。
+
+        - 不传 dataset：读现场 registry（走 `/qubit/registry` 同一条受锁路径，
+          不绕过 LabRAD 串行锁），source="labrad"。
+        - 传 dataset：从 DataVault 历史数据集的 `dataset.parameters` 反查历史快照
+          （厂商实验把整份 registry 快照写在这里，键形如 `q7ld3.f10`），去掉
+          `{qname}.` 前缀后摊平。source="datavault:dataset.parameters"。
+          这条分支**只读**：复用 `_read_dataset_parameters`（唯一读入口），
+          前端不碰厂商库、不写 registry；供控制台「恢复运行前参数 / 应用运行后参数」
+          按钮把历史快照喂给 `/qwf/rollback`。
+        """
+        qname = str(data.get("name") or "").strip()
+        if not qname:
+            return {"success": False, "error": "Qubit name required"}
+
+        dataset = data.get("dataset")
+        if dataset is not None:
+            if not self._ensure_connected():
+                return {"success": False, "error": "Not connected to LabRAD",
+                        "name": qname, "dataset": dataset}
+            try:
+                dataset_id = int(dataset)
+            except (TypeError, ValueError):
+                return {"success": False, "error": f"Invalid dataset id: {dataset!r}",
+                        "name": qname, "dataset": dataset}
+            with self._labrad_lock:
+                try:
+                    params = self._read_dataset_parameters(dataset_id)
+                except Exception as e:  # noqa: BLE001
+                    return {"success": False,
+                            "error": f"read dataset failed: {e}",
+                            "name": qname, "dataset": dataset_id}
+            prefix = f"{qname}."
+            flat = {k[len(prefix):]: v for k, v in params.items() if k.startswith(prefix)}
+            if not flat:
+                return {"success": False,
+                        "error": f"数据集 {dataset_id} 里没有 {prefix}* 键",
+                        "name": qname, "dataset": dataset_id,
+                        "dataset_keys": sorted(params)[:20]}
+            return {
+                "success": True,
+                "name": qname,
+                "dataset": dataset_id,
+                "session_path": getattr(self._labrad, "session_path", None),
+                "source": "datavault:dataset.parameters",
+                "registry": flat,
+                "keys": sorted(flat),
+            }
+
+        result = self._handle_qubit_registry({"name": qname})
+        if result.get("error"):
+            return {**result, "success": False}
+        ar = self._qwf_autorevert()
+        flat = ar.flatten_registry(result.get("registry") or {})
+        return {
+            "success": True,
+            "name": qname,
+            "session_path": result.get("session_path"),
+            "source": result.get("source", "labrad"),
+            "registry": flat,
+            "keys": sorted(flat),
+        }
+
+    def _handle_qwf_rollback(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """QWF 外回滚：after 快照 → diff → plan_rollback → 复用六闸端点逐节点写回。
+
+        请求：
+          name                 必填，比特名
+          before               必填，前快照（flatten 后的 {key: value}；可由 /qwf/snap 获取）
+          after                可选，后快照；不传则现场再拍一张
+          policy               可选，策略表覆盖（默认读 config/registry_rollback_policy.json）
+          metrics_before/after 可选，指标证据（新 rollback 段启用时用于判定回归）
+          confirmed_keys       可选，人工已确认的高风险键
+          confirm              可选，默认 true（复用六闸二次确认）
+          nodes                可选，节点名列表（记录到报告里的 node 标签）
+
+        红线：discriminator.*（派生量）永不回滚、timing.*（不可代理）只报告留现场；
+        写回只走 `_handle_qubit_registry_write`（六闸 + 每行审计），不直调厂商函数。
+        """
+        qname = str(data.get("name") or "").strip()
+        if not qname:
+            return {"success": False, "error": "Qubit name required"}
+        before = data.get("before")
+        if not isinstance(before, dict) or not before:
+            return {"success": False, "error": "before snapshot (dict) required"}
+
+        ar = self._qwf_autorevert()
+        after = data.get("after")
+        if not isinstance(after, dict):
+            snap = self._handle_qwf_snap({"name": qname})
+            if not snap.get("success"):
+                return {"success": False, "error": snap.get("error"), "stage": "after_snapshot"}
+            after = snap["registry"]
+
+        changes = ar.diff_registry(before, after)
+        policy_override = data.get("policy")
+        policy = dict(policy_override) if isinstance(policy_override, dict) else ar.load_policy()
+        effective_mode = str((policy or {}).get("mode") or "shadow")
+        plan = ar.plan_rollback(
+            changes, policy or {}, bounds=self._registry_bounds(),
+            metrics_before=data.get("metrics_before"),
+            metrics_after=data.get("metrics_after"),
+            confirmed_keys=data.get("confirmed_keys"),
+        )
+        # 端点侧硬红线：派生键（always_skip）与不可代理键（report_only）只报告、
+        # 绝不写回、也不转成人工确认请求（确认了也不能回滚：前者厂商重算、后者只报告留现场）。
+        hard_skip = [p for p in list(policy.get("always_skip") or [])
+                     + list(policy.get("report_only") or []) if p]
+
+        def _hard_skipped(change: Dict[str, Any]) -> bool:
+            key = str(change.get("key") or "")
+            return any(key.startswith(p) for p in hard_skip)
+
+        skipped = list(plan["skipped"])
+        needs_confirmation: List[Dict[str, Any]] = []
+        for change in plan["needs_confirmation"]:
+            (skipped if _hard_skipped(change) else needs_confirmation).append(
+                {**change, "reason": "never_delegable"} if _hard_skipped(change) else change
+            )
+        restore: List[Dict[str, Any]] = []
+        for change in plan["restore"]:
+            if _hard_skipped(change):
+                skipped.append({**change, "reason": "never_delegable"})
+            elif change.get("kind") != "changed":
+                # appeared/disappeared 留现场：绝不凭一张 after 快照凭空写入/删除。
+                skipped.append({**change, "reason": "snapshot_shape_changed"})
+            else:
+                restore.append(change)
+        nodes = data.get("nodes") or [qname]
+        if not isinstance(nodes, list) or not nodes:
+            nodes = [qname]
+
+        report: Dict[str, Any] = {
+            "success": True,
+            "name": qname,
+            "nodes": nodes,
+            "mode": effective_mode,
+            "changes": changes,
+            "skipped": skipped,
+            "needs_confirmation": needs_confirmation,
+            "regression": plan["regression"],
+            "restored": [],
+            "errors": [],
+            "notes": [],
+        }
+        if needs_confirmation:
+            req = ar.confirmation_request(report)
+            if req:
+                report["confirmation_request"] = req
+            report["notes"].append(
+                f"{len(needs_confirmation)} 个高风险键需人工确认（confirmed_keys）"
+            )
+        if not restore:
+            report["notes"].append("没有可回滚的键（discriminator.* 永不回滚、timing.* 只报告、或策略未启用）")
+            return report
+
+        # 影子模式：只报告不写回（对齐上游 SideEffectWatcher.after 的安全闸门）。
+        if effective_mode != "auto":
+            report["notes"].append(
+                f"影子模式：{len(restore)} 个键可回滚但未写回（policy.mode=auto 才真回滚）"
+            )
+            return report
+
+        # 逐节点写回：每个键都过同一条六闸端点；任何一处拒绝都留痕且不绕过。
+        params = {str(c["key"]): c["before"] for c in restore}
+        write_payload = {
+            "name": qname,
+            "params": params,
+            "confirm": bool(data.get("confirm", True)),
+            "actor": str(data.get("actor") or "qwf-rollback"),
+        }
+        if data.get("dry_run"):
+            write_payload["dry_run"] = True
+        result = self._handle_qubit_registry_write(write_payload)
+        report["write"] = result
+        for applied in result.get("applied") or []:
+            if applied.get("ok"):
+                report["restored"].append(applied)
+        for rejected in result.get("rejected") or []:
+            report["skipped"].append({**rejected, "reason": rejected.get("reason") or "write_rejected"})
+        report["errors"].extend(result.get("errors") or [])
+        report["success"] = bool(result.get("success")) and not report["errors"]
+        return report
+
     def _backend_summary(self) -> Dict[str, Any]:
         """``/health`` 用的后端摘要：**只看缓存，不探测**。
 
@@ -4499,6 +7287,25 @@ class QuantumService(BaseService):
         if self._labrad:
             self._labrad.shutdown()
         super().shutdown()
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    """``None`` / 空串 / 非数字 → ``None``（不抛错，语义层参数尽量宽容）。"""
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_float(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def main():

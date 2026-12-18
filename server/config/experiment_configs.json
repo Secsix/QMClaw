@@ -101,41 +101,90 @@
         "dispersive_shift"
       ]
     },
-    "allxy": {
-      "name": "AllXY",
-      "description": "Characterize all 21 gate error combinations",
-      "function": "sq.allxy",
+    "iqcenter": {
+      "name": "IQ Center",
+      "description": "Calibrate IQ readout center",
+      "function": "sq.iqcenter",
       "qubits": 1,
-      "defaultCommand": "sq.allxy({qubit})",
+      "defaultCommand": "sq.iqcenter({qubit})",
       "defaultPlotCommand": "qter.fitData({exp_num})",
       "defaultAnalysisCommand": "",
-      "available": false,
-      "note": "sq_nodes 没有 sq.allxy（21 种门错误组合实验未移植）。最接近的是 sq.time_rabi（单条 Rabi 扫描），只能部分替代。",
-      "alternative": {
-        "function": "sq.time_rabi",
-        "defaultCommand": "sq.time_rabi({qubit})"
-      },
       "metricsToExtract": [
-        "average_fidelity",
-        "leakage"
+        "iq_center"
       ]
     },
-    "single_shot": {
-      "name": "Single-shot Fidelity",
-      "description": "Measure qubit readout fidelity in single-shot regime",
-      "function": "sq.single_shot",
+    "pidf": {
+      "name": "Pi Pulse Fine",
+      "description": "Fine calibration of pi-pulse amplitude",
+      "function": "sq.pidf",
       "qubits": 1,
-      "defaultCommand": "sq.single_shot({qubit})",
+      "defaultCommand": "sq.pidf({qubit})",
       "defaultPlotCommand": "qter.fitData({exp_num})",
       "defaultAnalysisCommand": "",
-      "available": false,
-      "note": "sq_nodes 没有单发读出函数。可用 sq.iqraw（多次平均的 IQ 读出）近似态区分度，再用 sq.xeb 评估门保真度。",
-      "alternative": {
-        "function": "sq.iqraw",
-        "defaultCommand": "sq.iqraw({qubit})"
-      },
       "metricsToExtract": [
-        "readout_fidelity"
+        "pi_amplitude"
+      ]
+    },
+    "ramsey_t2": {
+      "name": "Ramsey T2",
+      "description": "Ramsey experiment for T2 dephasing time",
+      "function": "sq.ramsey_t2",
+      "qubits": 1,
+      "defaultCommand": "sq.ramsey_t2({qubit})",
+      "defaultPlotCommand": "qter.fitData({exp_num})",
+      "defaultAnalysisCommand": "",
+      "metricsToExtract": [
+        "T2"
+      ]
+    },
+    "spinecho_t2": {
+      "name": "Spin Echo T2",
+      "description": "Spin echo experiment for T2 echo time",
+      "function": "sq.spinecho_t2",
+      "qubits": 1,
+      "defaultCommand": "sq.spinecho_t2({qubit})",
+      "defaultPlotCommand": "qter.fitData({exp_num})",
+      "defaultAnalysisCommand": "",
+      "metricsToExtract": [
+        "T2_echo"
+      ]
+    },
+    "s21_power2d": {
+      "name": "S21 Power 2D",
+      "description": "2D scan of S21 versus drive power and frequency",
+      "function": "sq.s21_power2d",
+      "qubits": 1,
+      "defaultCommand": "sq.s21_power2d({qubit})",
+      "defaultPlotCommand": "qter.fitData({exp_num})",
+      "defaultAnalysisCommand": "",
+      "metricsToExtract": [
+        "power",
+        "fread"
+      ]
+    },
+    "s21_zpa2d": {
+      "name": "S21 ZPA 2D",
+      "description": "2D scan of S21 versus z-pulse amplitude and frequency",
+      "function": "sq.s21_zpa2d",
+      "qubits": 1,
+      "defaultCommand": "sq.s21_zpa2d({qubit})",
+      "defaultPlotCommand": "qter.fitData({exp_num})",
+      "defaultAnalysisCommand": "",
+      "metricsToExtract": [
+        "zpa",
+        "fread"
+      ]
+    },
+    "pulse_shape": {
+      "name": "Pulse Shape",
+      "description": "Characterize and tune pulse shape",
+      "function": "sq.pulse_shape",
+      "qubits": 1,
+      "defaultCommand": "sq.pulse_shape({qubit})",
+      "defaultPlotCommand": "qter.fitData({exp_num})",
+      "defaultAnalysisCommand": "",
+      "metricsToExtract": [
+        "pulse_shape"
       ]
     },
     "pulsed_spec": {
@@ -150,63 +199,6 @@
       "note": "原 sq.pulsed_spec 在 sq_nodes 中不存在，已映射到脉冲谱学 sq.spectroscopy_iq。",
       "metricsToExtract": [
         "qubit_frequency"
-      ]
-    },
-    "swap": {
-      "name": "SWAP",
-      "description": "Characterize SWAP gate for two-qubit operations",
-      "function": "sq.swap",
-      "qubits": 2,
-      "defaultCommand": "sq.swap({qubit})",
-      "defaultPlotCommand": "qter.fitData({exp_num})",
-      "defaultAnalysisCommand": "",
-      "available": false,
-      "note": "sq_nodes 里没有 sq.swap（模块级函数）。真机的双比特 SWAP 走另一个模块：lqms.measure.tuners.cz_nodes.DCZTuner.swap11to20 —— 但它是**类方法**，要 2 比特 + 1 耦合器（qubits[2]），且当前 DSL/后端链（只会拼 sq.xxx(...)）调不到。详见 vendor_capabilities.two_qubit。",
-      "metricsToExtract": [
-        "swap_fidelity"
-      ]
-    },
-    "drag_calibrate": {
-      "name": "DRAG Calibration",
-      "description": "Optimize DRAG coefficient for leakage suppression",
-      "function": "sq.drag_calibrate",
-      "qubits": 2,
-      "defaultCommand": "sq.drag_calibrate({qubit})",
-      "defaultPlotCommand": "qter.fitData({exp_num})",
-      "defaultAnalysisCommand": "",
-      "available": false,
-      "note": "sq_nodes 没有 DRAG 自动标定函数。可用 sq.pulse_shape / sq.set_pi 手工调 alpha（DRAG 系数）后用 sq.xeb 观察泄漏是否下降。",
-      "alternative": {
-        "function": "sq.pulse_shape",
-        "defaultCommand": "sq.pulse_shape({qubit})"
-      },
-      "metricsToExtract": [
-        "optimal_drag"
-      ]
-    },
-    "cz.dcz": {
-      "name": "CZ (DCZ) Gate",
-      "description": "Characterize the two-qubit CZ/DCZ gate — Bell state + CZ phase parity check",
-      "function": "cz.dcz",
-      "qubits": 2,
-      "defaultCommand": "cz.dcz({qubit})",
-      "defaultPlotCommand": "qter.fitData({exp_num})",
-      "defaultAnalysisCommand": "",
-      "available": false,
-      "requires_coupler": true,
-      "coupler_index": 2,
-      "call": {
-        "module": "lqms.measure.tuners.cz_nodes",
-        "class": "DCZTuner",
-        "init": "DCZTuner(qubits, gate_name='DCZGate', overwrite=False)",
-        "method": "tune",
-        "form": "class",
-        "coupler_index": 2
-      },
-      "note": "sq_nodes 里没有 cz.dcz（模块级函数）。真机的 CZ/DCZ 走另一个模块：lqms.measure.tuners.cz_nodes.DCZTuner —— **类方法**形态，要 2 比特 + 1 耦合器（qubits[2] + coupler）。DSL 侧已支持：IR 加了独立 coupler 字段（coupler_index=2 ⇒ 耦合器落在参数列表第 3 位，DCZTuner([q0,q1,c0], ...)），适配器能拼类方法代码（上游 OpenQWF commit 2ca401e 的 CZ 通路改造）。仍未通：本机没有 lqms 运行时 + 设备画像没有 couplers 目录 ⇒ 真机调用还没实测。qiskit 侧是等价的 Bell 态 + 奇偶校验模拟。详见 vendor_capabilities.two_qubit。",
-      "metricsToExtract": [
-        "cz_fidelity",
-        "cz_parity"
       ]
     }
   },
@@ -253,13 +245,13 @@
         "cz.dcz": "tune"
       },
       "dsl_support": true,
-      "dsl_support_note": "2026-11-24 上游 OpenQWF 已落地 CZ 通路：IR/RunRequest/compile/host/canvas 全链路有独立 coupler 字段，词表有 call 目标（module/class/init/method/coupler_index），lqcs 适配器能拼类方法代码（DCZTuner([q0,q1,c0], ...)），并有 CZ 扫描点数/运行时长/写副作用三张事实表 + 两比特指标模块 two_qubit_metrics。",
+      "dsl_support_note": "2026-12-01 上游 OpenQWF 已完成 CZ 通路（B2）+ 运行期后端路由（B1）：IR/RunRequest/compile/host/canvas 全链路有独立 coupler 字段，词表有 call 目标（module/class/init/method/coupler_index），lqcs 适配器能拼类方法代码（DCZTuner([q0,q1,c0], ...)）；写副作用按 cz_nodes 实况登记为 default_on/flag=update，写键 DCZGate.zpa / DCZGate.phase / DCZGate.length（update=false 可关）；判据层新增 7 个两比特指标（bell_fidelity / cz_fidelity / cz_parity / cphase / cz_leakage / cz_gate_fidelity / cz_refsub）；运行期后端优先级 语句级 backend > IR 顶层 backend.name > 缺省 lqcs，qiskit 可作为模拟后端跑 cz.dcz。",
       "dsl_gap": [
         "真机链路未实测：本机没有 lqms 运行时，DCZTuner(...) 生命周期、registry 建键、ZPA 标定前置都没在真机上跑过",
-        "设备画像没有 couplers 目录 ⇒ lint 只能报 W_COUPLER_UNVERIFIED（无法校验耦合器 id 是否存在）",
-        "写副作用登记的键名（ZPA.amp / ZPA.phase）是保守占位，本机未实测真实写键名"
+        "设备画像的 couplers 目录目前是空字典（本机无实测数据，不写假值）⇒ lint 仍报 W_COUPLER_UNVERIFIED；临时校验可用环境变量 QWF_COUPLERS=c0,c1",
+        "cz.dcz 映射到 DCZTuner.tune()，但 tune(indexs=[]) 自身是空操作，params 必须显式给 indexs（dcz: [1,2,3,5,(9),7,8]）或改用更具体的方法"
       ],
-      "suggestion": "下一步：给 device_profile.json 补 couplers 目录（耦合器 id / fc / 耦合强度），把 lint 的 W_COUPLER_UNVERIFIED 变成真校验；再在有 lqms 的机器上实测 DCZTuner 调谐并回填写键名与运行时长"
+      "suggestion": "下一步：在有 lqms 的机器上实测 DCZTuner 调谐，回填 device_profile.json 的 couplers 目录（耦合器 id / fc / 耦合强度）与运行时长；把 lint 的 W_COUPLER_UNVERIFIED 变成真校验"
     }
   }
 }

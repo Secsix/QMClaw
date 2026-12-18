@@ -9,13 +9,13 @@
 QMClaw 的实验调用链如下：
 
 ```
-mcp_tools_new.py  (@mcp.tool)          ← 接收参数，单位换算
+_local/scripts/root/mcp_tools_new.py  (@mcp.tool)          ← 接收参数，单位换算
     ↓
-legacy/new_ctrl/tools/s21.py           ← 调 call_interface
+_local/legacy/new_ctrl/tools/s21.py           ← 调 call_interface
     ↓
-legacy/new_ctrl/task.py → call_interface()  ← 生成 tid，存结果
+_local/legacy/new_ctrl/task.py → call_interface()  ← 生成 tid，存结果
     ↓
-legacy/new_ctrl/task.py → _execute_workflow() ← 【你要改的唯一函数】
+_local/legacy/new_ctrl/task.py → _execute_workflow() ← 【你要改的唯一函数】
     ↓
 你的测控系统 (labrad / artiq / quark / 自研)
 ```
@@ -155,7 +155,7 @@ import sq
 
 cxn = labrad.connect(host='localhost', port=7682)
 s = switchSession(cxn, user='your_user')
-qobj = s.your_qubit  # e.g., 'q11ld4'
+qobj = s.your_qubit  # e.g., 'q3'
 
 def _execute_workflow(workflow, tid, **kwargs):
     wf_name = getattr(workflow, 'name', str(workflow))
