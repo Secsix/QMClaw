@@ -1,0 +1,1632 @@
+{
+  "_doc": "量子测控状态机的结构真源（边表 A(s) / 每态 TTL / 三道闸门参数 / 模板库）。设计稿见 docs/STATE_MACHINE_DESIGN.md。**阈值不在这里**——指标阈值的唯一真源是 config/lab_criteria.json；本文件只放结构，改阈值不要动本文件。",
+  "version": "1.4.0",
+  "updated": "2026-11-27",
+  "authority": "structure-only: 状态定义 / 合法边 A(s) / 状态 TTL / 闸门参数 / 模板库",
+  "criteria_source": "config/lab_criteria.json",
+  "scope_types": [
+    "qubit",
+    "pair",
+    "pulse",
+    "tunable"
+  ],
+  "scopes": {
+    "qubit": {
+      "states_key": "states",
+      "edges_key": "edges",
+      "enabled_by": [],
+      "engine": "legacy",
+      "label": "单比特六态",
+      "description": "频率 → 幅度 → 态区分 → 相干 → 表征；判据实现仍在 qubit_state.py（engine=legacy），换成 config 引擎前必须先过 parity 测试"
+    },
+    "pair": {
+      "states_key": "pair_states",
+      "edges_key": "pair_edges",
+      "enabled_by": [
+        "coupler"
+      ],
+      "engine": "config",
+      "label": "双比特 CZ",
+      "prerequisite": {
+        "scope": "qubit",
+        "state": "amp_calibrated"
+      },
+      "description": "两个比特 + 一条耦合边；没有 coupler 能力的芯片不会出现这个 scope",
+      "evidence_sources": {
+        "zpa_point": {
+          "produced_by": [
+            "cz.initialize_gate",
+            "cz.find_zpa_c_half_cycle",
+            "cz.find_zpa_q",
+            "cz.dcz"
+          ],
+          "note": "ZPA 工作点类证据；对应 DCZTuner.initialize_gate / find_zpa_*；模拟侧 cz.dcz(probe=zpa) 可直接给出（扫耦合器相位旋钮实测条件相位曲线后拟合工作点）"
+        },
+        "cphase": {
+          "produced_by": [
+            "cz.sweep_sq_phase",
+            "cz.swap11to20_sq_phase",
+            "cz.dcz"
+          ],
+          "note": "条件相位，判据 config/lab_criteria.json:metrics.cphase（target π + tolerance_rad）；模拟侧 cz.dcz(probe=phase) 直接给出 cphase"
+        },
+        "frame_residual_rad": {
+          "produced_by": [
+            "cz.sq_phase_xeb",
+            "cz.run_xeb",
+            "cz.dcz"
+          ],
+          "note": "动力学相位补偿后的残差；与 cphase 共用同一容差口径；模拟侧 cz.dcz(probe=frame) 给出 frame_residual_rad"
+        },
+        "cz_leakage": {
+          "produced_by": [
+            "cz.interaction",
+            "cz.swap11to20",
+            "cz.dcz"
+          ],
+          "note": "漏到 |2⟩ 能级的占比，判据 metrics.cz_leakage.max_leakage；模拟侧 cz.dcz(probe=leakage) 给出 cz_leakage"
+        },
+        "cz_gate_fidelity": {
+          "produced_by": [
+            "cz.run_xeb",
+            "cz.sq_phase_xeb",
+            "cz.dcz"
+          ],
+          "note": "CZ 门保真度，判据 metrics.cz_gate_fidelity.min_fidelity；与单比特 xeb.gate_fidelity 区分；模拟侧 cz.dcz(probe=fidelity) 给出同轮 reference 扣减后的 F_avg"
+        }
+      },
+      "missing_by_state": {
+        "pair_ready": [
+          "zpa_point"
+        ],
+        "cz_point_found": [
+          "cphase"
+        ],
+        "phase_locked": [
+          "frame_residual_rad"
+        ],
+        "frame_corrected": [
+          "cz_leakage"
+        ],
+        "leakage_bounded": [
+          "cz_gate_fidelity"
+        ],
+        "gate_verified": []
+      }
+    },
+    "pulse": {
+      "states_key": "pulse_states",
+      "edges_key": "pulse_edges",
+      "enabled_by": [
+        "drag_required"
+      ],
+      "engine": "config",
+      "label": "脉冲质量",
+      "description": "DRAG / 脉冲形状 / 单比特门保真度；判据走声明式 when，不再硬编码",
+      "prerequisite": {
+        "scope": "qubit",
+        "state": "state_discriminated"
+      },
+      "evidence_sources": {
+        "drag_delta": {
+          "produced_by": [
+            "sq.drag_calibrate",
+            "sq.allxy"
+          ],
+          "note": "DRAG 系数偏差 |alpha-alpha_opt|，判据 metrics.drag_delta.thresholds.max_abs"
+        },
+        "single_qubit_fidelity": {
+          "produced_by": [
+            "sq.xeb",
+            "sq.allxy"
+          ],
+          "note": "单比特门保真度，判据 metrics.single_qubit_fidelity.thresholds.min_fidelity"
+        }
+      },
+      "missing_by_state": {
+        "pulse_unknown": [
+          "drag_delta"
+        ],
+        "drag_tuned": [
+          "single_qubit_fidelity"
+        ],
+        "fidelity_verified": []
+      }
+    },
+    "tunable": {
+      "states_key": "tunable_states",
+      "edges_key": "tunable_edges",
+      "enabled_by": [
+        "tunable"
+      ],
+      "engine": "config",
+      "label": "频率空间",
+      "description": "变频比特的 zpa↔频率曲线与 T1 地形；只有可调比特才有这两级",
+      "prerequisite": {
+        "scope": "qubit",
+        "state": "state_discriminated"
+      },
+      "evidence_sources": {
+        "zpa_curve": {
+          "produced_by": [
+            "sq.spectroscopy_auto",
+            "sq.pulsed_spec"
+          ],
+          "note": "zpa↔f10 曲线的有效点数，判据 metrics.zpa_curve.thresholds.min_points"
+        },
+        "t1_by_zpa": {
+          "produced_by": [
+            "sq.t1"
+          ],
+          "note": "不同 zpa 下的 T1 样本数，判据 metrics.t1_by_zpa.thresholds.min_points"
+        }
+      },
+      "missing_by_state": {
+        "tunable_unknown": [
+          "zpa_curve"
+        ],
+        "zpa_mapped": [
+          "t1_by_zpa"
+        ],
+        "t1_mapped": []
+      }
+    }
+  },
+  "edge_kinds": [
+    "forward",
+    "self",
+    "back"
+  ],
+  "states": {
+    "unknown": {
+      "index": 0,
+      "description": "还没有任何可信证据（频率/幅度/对比度都没有确认过）",
+      "ttl_s": null,
+      "requires": [],
+      "when": {
+        "all_of": []
+      },
+      "note": "初始态；没有结论可言，故不过期"
+    },
+    "freq_locked": {
+      "index": 1,
+      "description": "比特频率已确认并锁定（f10 稳定、spectroscopy/pidf 有峰）",
+      "ttl_s": 86400,
+      "requires": [
+        "freq_locked"
+      ],
+      "when": {
+        "flag": "freq_locked"
+      },
+      "note": "频率最易被静默回写，TTL 取 1 天"
+    },
+    "amp_calibrated": {
+      "index": 2,
+      "description": "π 脉冲幅度已标定（幅度扫描找到最优，回到基态的幅度已知）",
+      "ttl_s": 259200,
+      "requires": [
+        "amp_calibrated"
+      ],
+      "when": {
+        "any_of": [
+          {
+            "flag": "amp_calibrated"
+          },
+          {
+            "evidence": "contrast",
+            "verdict_not_in": [
+              "unusable"
+            ]
+          }
+        ]
+      },
+      "note": "幅度随温度/功率漂移，TTL 取 3 天"
+    },
+    "state_discriminated": {
+      "index": 3,
+      "description": "态区分度达标（contrast ≥ unusable 门槛，可读出 0/1）",
+      "ttl_s": 259200,
+      "requires": [
+        "contrast"
+      ],
+      "when": {
+        "evidence": "contrast",
+        "ok": true
+      },
+      "note": "读出链慢漂，TTL 取 3 天"
+    },
+    "coherence_measured": {
+      "index": 4,
+      "description": "相干时间已测出且达标（T1、T2* 均过门槛）",
+      "ttl_s": 1209600,
+      "requires": [
+        "t1_us",
+        "t2_star_us"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "evidence": "t1_us",
+            "ok": true
+          },
+          {
+            "evidence": "t2_star_us",
+            "ok": true
+          }
+        ]
+      },
+      "note": "T1/T2 变化慢但仍需定期复核，TTL 取 14 天"
+    },
+    "characterized": {
+      "index": 5,
+      "description": "表征完成（含 XEB 门保真度）",
+      "ttl_s": 2592000,
+      "requires": [
+        "xeb_p",
+        "xeb_gate_fidelity"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "evidence": "t1_us",
+            "ok": true
+          },
+          {
+            "evidence": "t2_star_us",
+            "ok": true
+          },
+          {
+            "evidence": "xeb_gate_fidelity",
+            "ok": true
+          }
+        ]
+      },
+      "note": "仍需定期复核（读出慢漂），TTL 取 30 天"
+    }
+  },
+  "edges": [
+    {
+      "id": "unknown->freq_locked",
+      "kind": "forward",
+      "from": "unknown",
+      "to": "freq_locked",
+      "action": {
+        "fn": "sq.spectroscopy",
+        "alternatives": [
+          "sq.spectroscopy_iq",
+          "sq.pidf",
+          "sq.ramsey_df"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "freq_locked"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "freq_locked"
+        ],
+        "ttl_s": 86400
+      },
+      "note": "四选一；sq.spectroscopy 必须显式给 freq，否则退化成标量崩"
+    },
+    {
+      "id": "freq_locked->amp_calibrated",
+      "kind": "forward",
+      "from": "freq_locked",
+      "to": "amp_calibrated",
+      "action": {
+        "fn": "sq.piamp",
+        "alternatives": [
+          "sq.time_rabi",
+          "sq.rabi",
+          "sq.set_pi"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "amp_calibrated"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "amp_calibrated"
+        ],
+        "ttl_s": 259200
+      },
+      "note": "幅度/时长口径的厂商坑见 qubit_state.EVIDENCE_SOURCES 的 note"
+    },
+    {
+      "id": "amp_calibrated->state_discriminated",
+      "kind": "forward",
+      "from": "amp_calibrated",
+      "to": "state_discriminated",
+      "action": {
+        "fn": "sq.iqraw",
+        "alternatives": [],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "contrast"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "contrast"
+        ],
+        "ttl_s": 259200
+      },
+      "note": "对比度阈值见 lab_criteria.json:metrics.contrast（0.2/0.4/0.7）"
+    },
+    {
+      "id": "state_discriminated->coherence_measured",
+      "kind": "forward",
+      "from": "state_discriminated",
+      "to": "coherence_measured",
+      "action": {
+        "fn": "sq.t1",
+        "sequence": [
+          "sq.t1",
+          "sq.ramsey_t2"
+        ],
+        "alternatives": [],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "t1_us",
+        "t2_star_us"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "t1_us",
+          "t2_star_us"
+        ],
+        "ttl_s": 1209600
+      },
+      "note": "一次动作产出两项证据；sq.t1 只测一个 zpa 时必须显式传固定 zpa"
+    },
+    {
+      "id": "coherence_measured->characterized",
+      "kind": "forward",
+      "from": "coherence_measured",
+      "to": "characterized",
+      "action": {
+        "fn": "sq.xeb",
+        "alternatives": [],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "xeb_p",
+        "xeb_gate_fidelity"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "xeb_p",
+          "xeb_gate_fidelity"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "阈值见 lab_criteria.json:metrics.xeb（min_p 0.99 / min_gate_fidelity 0.99）"
+    },
+    {
+      "id": "freq_locked--self--rescan",
+      "kind": "self",
+      "from": "freq_locked",
+      "to": "freq_locked",
+      "action": {
+        "fn": "sq.spectroscopy",
+        "alternatives": [
+          "sq.spectroscopy_iq",
+          "sq.pidf"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "freq_locked"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "freq_locked"
+        ],
+        "ttl_s": 86400
+      },
+      "semantic": "判据未达标，同态重试（换扫描窗口/功率重测频率）",
+      "note": "自环必须带 max_attempts；达到上限 → Router 走 G4（连续失败 → HOLD，需人介入）"
+    },
+    {
+      "id": "amp_calibrated--self--resweep",
+      "kind": "self",
+      "from": "amp_calibrated",
+      "to": "amp_calibrated",
+      "action": {
+        "fn": "sq.time_rabi",
+        "alternatives": [
+          "sq.piamp",
+          "sq.rabi"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "amp_calibrated"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "amp_calibrated"
+        ],
+        "ttl_s": 259200
+      },
+      "semantic": "幅度未达标，同态重试（重扫 Rabi）"
+    },
+    {
+      "id": "state_discriminated--self--recenter",
+      "kind": "self",
+      "from": "state_discriminated",
+      "to": "state_discriminated",
+      "action": {
+        "fn": "sq.iqraw",
+        "alternatives": [],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "contrast"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "contrast"
+        ],
+        "ttl_s": 259200
+      },
+      "semantic": "对比度未达标，同态重试（重定中心/重取云图）"
+    },
+    {
+      "id": "amp_calibrated->freq_locked",
+      "kind": "back",
+      "from": "amp_calibrated",
+      "to": "freq_locked",
+      "action": {
+        "fn": "sq.spectroscopy",
+        "alternatives": [
+          "sq.spectroscopy_iq",
+          "sq.pidf"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "freq_locked"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "freq_locked"
+        ],
+        "ttl_s": 86400
+      },
+      "trigger": "频率回写被静默改动 / 频率证据与新读数冲突",
+      "semantic": "状态退化，退回更早态重新标定"
+    },
+    {
+      "id": "coherence_measured->freq_locked",
+      "kind": "back",
+      "from": "coherence_measured",
+      "to": "freq_locked",
+      "action": {
+        "fn": "sq.spectroscopy",
+        "alternatives": [
+          "sq.spectroscopy_iq",
+          "sq.pidf"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "freq_locked"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "freq_locked"
+        ],
+        "ttl_s": 86400
+      },
+      "trigger": "漂移超阈（PPT 原图示例）",
+      "semantic": "重测频率后重新逐级推进"
+    },
+    {
+      "id": "state_discriminated->amp_calibrated",
+      "kind": "back",
+      "from": "state_discriminated",
+      "to": "amp_calibrated",
+      "action": {
+        "fn": "sq.piamp",
+        "alternatives": [
+          "sq.time_rabi"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "amp_calibrated"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "amp_calibrated"
+        ],
+        "ttl_s": 259200
+      },
+      "trigger": "幅度漂移导致对比度掉档",
+      "semantic": "重标幅度"
+    },
+    {
+      "id": "freq_locked->state_discriminated",
+      "kind": "forward",
+      "from": "freq_locked",
+      "to": "state_discriminated",
+      "action": {
+        "fn": "sq.iqraw",
+        "alternatives": [
+          "sq.single_shot",
+          "sq.s21_dis"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "contrast"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "contrast"
+        ],
+        "ttl_s": 259200
+      },
+      "note": "跳过幅度标定：先确认态区分再回头优化幅度。两条顺序都合法（freq_locked→amp_calibrated→state_discriminated 或本边），由 Router 按已有证据选",
+      "semantic": "态区分",
+      "trigger": "对比度未确认"
+    },
+    {
+      "id": "state_discriminated--self--t2",
+      "kind": "self",
+      "from": "state_discriminated",
+      "to": "state_discriminated",
+      "action": {
+        "fn": "sq.ramsey_df",
+        "alternatives": [
+          "sq.ramsey",
+          "sq.ramsey_t2"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "t2_star_us"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "t2_star_us"
+        ],
+        "ttl_s": 1209600
+      },
+      "note": "只测 T2*：与 T1 完全独立，先拿到 T2 不必等 T1（coherence_measured 仍要求两者都达标）",
+      "semantic": "相干",
+      "trigger": "想先看退相干"
+    },
+    {
+      "id": "amp_calibrated--self--drag",
+      "kind": "self",
+      "from": "amp_calibrated",
+      "to": "amp_calibrated",
+      "action": {
+        "fn": "sq.drag_calibrate",
+        "alternatives": [
+          "sq.allxy",
+          "sq.pulse_shape"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "drag_delta"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "drag_delta"
+        ],
+        "ttl_s": 259200
+      },
+      "note": "DRAG alpha：幅度定下来之后才有意义（alpha 的最优值随脉幅变）",
+      "semantic": "脉冲质量",
+      "trigger": "幅度已标定、需要压低泄漏"
+    },
+    {
+      "id": "state_discriminated--self--drag",
+      "kind": "self",
+      "from": "state_discriminated",
+      "to": "state_discriminated",
+      "action": {
+        "fn": "sq.drag_calibrate",
+        "alternatives": [
+          "sq.allxy",
+          "sq.pulse_shape"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "drag_delta"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "drag_delta"
+        ],
+        "ttl_s": 259200
+      },
+      "note": "读出确认后复核 DRAG：alpha 会随脉幅/温度漂，重新标一次比一直用旧值稳",
+      "semantic": "脉冲质量",
+      "trigger": "态区分已确认、要复核脉冲"
+    }
+  ],
+  "pair_states": {
+    "_doc": "双比特 CZ 状态机（pair scope，设计稿 §8.2）。与 states 是两套并列的 scope：载体的『两个比特 + 一条耦合边』，核心证据是 cphase / cz_leakage / cz_gate_fidelity，不是把单比特指标再报一遍。",
+    "pair_ready": {
+      "index": 0,
+      "description": "两比特前置齐备（两个比特都 ≥ amp_calibrated）",
+      "ttl_s": null,
+      "requires": [],
+      "when": {
+        "all_of": []
+      },
+      "next_action": "先跑 CZ 工作点粗定（DCZTuner.initialize_gate / find_zpa_*）；前置比特不足时先把单比特补到 amp_calibrated",
+      "note": "pair scope 的入口态；前置未齐备时状态不会超过它（判据见 services/common/pair_state.py:pair_prerequisites）"
+    },
+    "cz_point_found": {
+      "index": 1,
+      "description": "CZ 工作点已粗定（ZPA 工作点已找到）",
+      "ttl_s": 86400,
+      "requires": [
+        "zpa_point"
+      ],
+      "when": {
+        "flag": "zpa_point"
+      },
+      "next_action": "扫条件相位（sweep_sq_phase）标定到 π",
+      "note": "工作点随耦合器/磁通漂移，先保守取 1 天；TTL 待真机校准（TODO: calibrate）"
+    },
+    "phase_locked": {
+      "index": 2,
+      "description": "条件相位 = π（cphase 落在 target±tolerance_rad 内）",
+      "ttl_s": 604800,
+      "requires": [
+        "cphase"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "flag": "zpa_point"
+          },
+          {
+            "evidence": "cphase",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "幅度×时长交替迭代收敛相位（自环，带次数上限）",
+      "note": "相位最易被重新标定的幅度/时长带偏；TTL 待真机校准"
+    },
+    "frame_corrected": {
+      "index": 3,
+      "description": "动力学相位已补偿（补偿后残差达标）",
+      "ttl_s": 604800,
+      "requires": [
+        "frame_residual_rad"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "flag": "zpa_point"
+          },
+          {
+            "evidence": "cphase",
+            "ok": true
+          },
+          {
+            "evidence": "frame_residual_rad",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "校核泄漏（|2⟩ 能级占比）是否在上界内",
+      "note": "残差与 cphase 共用同一容差口径；TTL 待真机校准"
+    },
+    "leakage_bounded": {
+      "index": 4,
+      "description": "泄漏受控（cz_leakage ≤ 上界）",
+      "ttl_s": 604800,
+      "requires": [
+        "cz_leakage"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "flag": "zpa_point"
+          },
+          {
+            "evidence": "cphase",
+            "ok": true
+          },
+          {
+            "evidence": "frame_residual_rad",
+            "ok": true
+          },
+          {
+            "evidence": "cz_leakage",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "跑 CZXEB/IRB 验证门保真度",
+      "note": "泄漏超阈是回退边 leakage->cz_point 的触发源；TTL 待真机校准"
+    },
+    "gate_verified": {
+      "index": 5,
+      "description": "CZ 门保真度已验证（cz_gate_fidelity ≥ 下界）",
+      "ttl_s": 2592000,
+      "requires": [
+        "cz_gate_fidelity"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "flag": "zpa_point"
+          },
+          {
+            "evidence": "cphase",
+            "ok": true
+          },
+          {
+            "evidence": "frame_residual_rad",
+            "ok": true
+          },
+          {
+            "evidence": "cz_leakage",
+            "ok": true
+          },
+          {
+            "evidence": "cz_gate_fidelity",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "CZ 表征完成；掉档时按回退边退回相位标定",
+      "note": "与单比特 xeb.gate_fidelity 是两个口径，别混；TTL 待真机校准"
+    }
+  },
+  "pair_edges": [
+    {
+      "id": "pair_ready->cz_point_found",
+      "kind": "forward",
+      "from": "pair_ready",
+      "to": "cz_point_found",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [
+          "cz.find_zpa_c_half_cycle",
+          "cz.find_zpa_q"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [
+        "zpa_point"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "zpa_point"
+        ],
+        "ttl_s": 86400
+      },
+      "note": "厂商侧能力齐备（cz_nodes.DCZTuner），但 DSL 表达不了『2 比特 + 1 耦合器』→ 执行层 HOLD"
+    },
+    {
+      "id": "cz_point_found->phase_locked",
+      "kind": "forward",
+      "from": "cz_point_found",
+      "to": "phase_locked",
+      "action": {
+        "fn": "cz.sweep_sq_phase",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
+        "alternatives": [
+          "cz.swap11to20_sq_phase"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.sweep_sq_phase"
+      },
+      "requires": [
+        "cphase"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "cphase"
+        ],
+        "ttl_s": 604800
+      },
+      "note": "条件相位标定到 π；判据 cphase（阈值见 lab_criteria.json:metrics.cphase，TODO: calibrate）"
+    },
+    {
+      "id": "phase_locked--self--alt",
+      "kind": "self",
+      "from": "phase_locked",
+      "to": "phase_locked",
+      "action": {
+        "fn": "cz.gate_time_m",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
+        "alternatives": [
+          "cz.zpa_q_czecho",
+          "cz.zpa_c_czecho"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.gate_time_m"
+      },
+      "requires": [
+        "cphase"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "cphase"
+        ],
+        "ttl_s": 604800
+      },
+      "semantic": "幅度×时长交替迭代（带次数上限）：相位没到 π 就换时长/幅度重扫",
+      "note": "锚点：arXiv:2607.01422 的交替收敛、ZI LabOne Q CZ tuneup。自环次数用尽 → Router 走 G4"
+    },
+    {
+      "id": "phase_locked->frame_corrected",
+      "kind": "forward",
+      "from": "phase_locked",
+      "to": "frame_corrected",
+      "action": {
+        "fn": "cz.sq_phase_xeb",
+        "dsl_fn": "cz.dcz",
+        "probe": "frame",
+        "alternatives": [
+          "cz.run_xeb"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.sq_phase_xeb"
+      },
+      "requires": [
+        "frame_residual_rad"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "frame_residual_rad"
+        ],
+        "ttl_s": 604800
+      },
+      "note": "动力学相位补偿；残差按 cphase 的 tolerance_rad 判"
+    },
+    {
+      "id": "frame_corrected->leakage_bounded",
+      "kind": "forward",
+      "from": "frame_corrected",
+      "to": "leakage_bounded",
+      "action": {
+        "fn": "cz.interaction",
+        "dsl_fn": "cz.dcz",
+        "probe": "leakage",
+        "alternatives": [
+          "cz.swap11to20"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.interaction"
+      },
+      "requires": [
+        "cz_leakage"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "cz_leakage"
+        ],
+        "ttl_s": 604800
+      },
+      "note": "泄漏约束校核（|2> 能级占比上界）"
+    },
+    {
+      "id": "leakage_bounded->gate_verified",
+      "kind": "forward",
+      "from": "leakage_bounded",
+      "to": "gate_verified",
+      "action": {
+        "fn": "cz.run_xeb",
+        "dsl_fn": "cz.dcz",
+        "probe": "fidelity",
+        "alternatives": [
+          "cz.sq_phase_xeb"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.run_xeb"
+      },
+      "requires": [
+        "cz_gate_fidelity"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "cz_gate_fidelity"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "保真度验证（CZXEB/IRB）；口径与单比特 xeb.gate_fidelity 区分"
+    },
+    {
+      "id": "leakage_bounded->cz_point_found",
+      "kind": "back",
+      "from": "leakage_bounded",
+      "to": "cz_point_found",
+      "action": {
+        "fn": "cz.find_zpa_c_half_cycle",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [
+          "cz.find_zpa_q",
+          "cz.initialize_gate"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.find_zpa_c_half_cycle"
+      },
+      "requires": [
+        "zpa_point"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "zpa_point"
+        ],
+        "ttl_s": 86400
+      },
+      "trigger": "泄漏超阈（cz_leakage > max_leakage）",
+      "semantic": "重选低泄漏工作点"
+    },
+    {
+      "id": "gate_verified->phase_locked",
+      "kind": "back",
+      "from": "gate_verified",
+      "to": "phase_locked",
+      "action": {
+        "fn": "cz.sweep_sq_phase",
+        "dsl_fn": "cz.dcz",
+        "probe": "phase",
+        "alternatives": [
+          "cz.swap11to20_sq_phase"
+        ],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.sweep_sq_phase"
+      },
+      "requires": [
+        "cphase"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "cphase"
+        ],
+        "ttl_s": 604800
+      },
+      "trigger": "CZXEB/IRB 掉档（cz_gate_fidelity 低于下界）",
+      "semantic": "退回相位标定重做"
+    },
+    {
+      "id": "cz_point_found->pair_ready",
+      "kind": "back",
+      "from": "cz_point_found",
+      "to": "pair_ready",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [],
+        "ttl_s": null
+      },
+      "trigger": "单比特退化（两个前置比特之一回退到 amp_calibrated 以下）",
+      "semantic": "设计稿 §8.3 的 pair--self--degrade（任意态 → pair_ready）；本表按 from 态展开成 5 条",
+      "note": "前置退化是 pair scope 最常走的一条回退，前置判据见 pair_state.pair_prerequisites"
+    },
+    {
+      "id": "phase_locked->pair_ready",
+      "kind": "back",
+      "from": "phase_locked",
+      "to": "pair_ready",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [],
+        "ttl_s": null
+      },
+      "trigger": "单比特退化（两个前置比特之一回退到 amp_calibrated 以下）",
+      "semantic": "设计稿 §8.3 的 pair--self--degrade（任意态 → pair_ready）；本表按 from 态展开成 5 条",
+      "note": "前置退化是 pair scope 最常走的一条回退，前置判据见 pair_state.pair_prerequisites"
+    },
+    {
+      "id": "frame_corrected->pair_ready",
+      "kind": "back",
+      "from": "frame_corrected",
+      "to": "pair_ready",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [],
+        "ttl_s": null
+      },
+      "trigger": "单比特退化（两个前置比特之一回退到 amp_calibrated 以下）",
+      "semantic": "设计稿 §8.3 的 pair--self--degrade（任意态 → pair_ready）；本表按 from 态展开成 5 条",
+      "note": "前置退化是 pair scope 最常走的一条回退，前置判据见 pair_state.pair_prerequisites"
+    },
+    {
+      "id": "leakage_bounded->pair_ready",
+      "kind": "back",
+      "from": "leakage_bounded",
+      "to": "pair_ready",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [],
+        "ttl_s": null
+      },
+      "trigger": "单比特退化（两个前置比特之一回退到 amp_calibrated 以下）",
+      "semantic": "设计稿 §8.3 的 pair--self--degrade（任意态 → pair_ready）；本表按 from 态展开成 5 条",
+      "note": "前置退化是 pair scope 最常走的一条回退，前置判据见 pair_state.pair_prerequisites"
+    },
+    {
+      "id": "gate_verified->pair_ready",
+      "kind": "back",
+      "from": "gate_verified",
+      "to": "pair_ready",
+      "action": {
+        "fn": "cz.initialize_gate",
+        "dsl_fn": "cz.dcz",
+        "probe": "zpa",
+        "alternatives": [],
+        "params_hint": {
+          "qubits": "$qubits",
+          "coupler": "$coupler"
+        },
+        "dsl_support": true,
+        "vendor_method": "DCZTuner.initialize_gate"
+      },
+      "requires": [],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [],
+        "ttl_s": null
+      },
+      "trigger": "单比特退化（两个前置比特之一回退到 amp_calibrated 以下）",
+      "semantic": "设计稿 §8.3 的 pair--self--degrade（任意态 → pair_ready）；本表按 from 态展开成 5 条",
+      "note": "前置退化是 pair scope 最常走的一条回退，前置判据见 pair_state.pair_prerequisites"
+    }
+  ],
+  "pulse_states": {
+    "pulse_unknown": {
+      "index": 0,
+      "description": "脉冲形状还没验证过（DRAG 系数、alpha 全是初值）",
+      "ttl_s": null,
+      "requires": [],
+      "when": {
+        "all_of": []
+      },
+      "next_action": "测 DRAG：sq.drag_calibrate（或 sq.allxy 看脉冲形状）",
+      "note": "初始态；没有结论可言，故不过期"
+    },
+    "drag_tuned": {
+      "index": 1,
+      "description": "DRAG 系数已调到容差内（X 门不再把布居推到 2 态）",
+      "ttl_s": 604800,
+      "requires": [
+        "drag_delta"
+      ],
+      "when": {
+        "any_of": [
+          {
+            "flag": "drag_tuned"
+          },
+          {
+            "evidence": "drag_delta",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "测单比特门保真度：sq.xeb（或 sq.allxy 复核形状）",
+      "note": "alpha 随脉幅漂，TTL 取 7 天"
+    },
+    "fidelity_verified": {
+      "index": 2,
+      "description": "单比特门保真度已达门槛（含 DRAG 与幅度）",
+      "ttl_s": 1209600,
+      "requires": [
+        "single_qubit_fidelity"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "evidence": "drag_delta",
+            "ok": true
+          },
+          {
+            "evidence": "single_qubit_fidelity",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "定期复核：sq.allxy（快）或 sq.xeb（准）",
+      "note": "保真度变化慢，TTL 取 14 天"
+    }
+  },
+  "pulse_edges": [
+    {
+      "id": "pulse_unknown->drag_tuned",
+      "kind": "forward",
+      "from": "pulse_unknown",
+      "to": "drag_tuned",
+      "action": {
+        "fn": "sq.drag_calibrate",
+        "alternatives": [
+          "sq.allxy",
+          "sq.pulse_shape"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "drag_delta"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "drag_delta"
+        ],
+        "ttl_s": 604800
+      },
+      "note": "先标 alpha（泄漏最小化），再看 alpha 下的门保真度",
+      "semantic": "脉冲形状",
+      "trigger": "脉冲未验证"
+    },
+    {
+      "id": "drag_tuned--self--drag",
+      "kind": "self",
+      "from": "drag_tuned",
+      "to": "drag_tuned",
+      "action": {
+        "fn": "sq.drag_calibrate",
+        "alternatives": [
+          "sq.allxy"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "drag_delta"
+      ],
+      "max_attempts": 3,
+      "guard": {
+        "evidence": [
+          "drag_delta"
+        ],
+        "ttl_s": 604800
+      },
+      "note": "复核 alpha（脉幅改过之后必须重标）",
+      "semantic": "脉冲形状",
+      "trigger": "脉幅变化"
+    },
+    {
+      "id": "drag_tuned->fidelity_verified",
+      "kind": "forward",
+      "from": "drag_tuned",
+      "to": "fidelity_verified",
+      "action": {
+        "fn": "sq.xeb",
+        "alternatives": [
+          "sq.allxy",
+          "sq.single_shot"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "single_qubit_fidelity"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "single_qubit_fidelity"
+        ],
+        "ttl_s": 1209600
+      },
+      "note": "XEB 拿到单比特门保真度（含 DRAG 效果）",
+      "semantic": "门保真度",
+      "trigger": "alpha 已调好"
+    }
+  ],
+  "tunable_states": {
+    "tunable_unknown": {
+      "index": 0,
+      "description": "这台比特的频率空间还没摸过（zpa ↔ 频率对应关系未知）",
+      "ttl_s": null,
+      "requires": [],
+      "when": {
+        "all_of": []
+      },
+      "next_action": "测 zpa↔频率曲线：sq.spectroscopy_auto",
+      "note": "初始态；没有结论可言，故不过期"
+    },
+    "zpa_mapped": {
+      "index": 1,
+      "description": "zpa ↔ 比特频率曲线已测出且点数足够（知道哪个 zpa 对应哪个 f10）",
+      "ttl_s": 2592000,
+      "requires": [
+        "zpa_curve"
+      ],
+      "when": {
+        "evidence": "zpa_curve",
+        "ok": true
+      },
+      "next_action": "沿曲线挑若干 zpa 测 T1：sq.t1（带固定 zpa）",
+      "note": "曲线不常变，但线圈/磁通偏移会动，TTL 取 30 天"
+    },
+    "t1_mapped": {
+      "index": 2,
+      "description": "已掌握 T1 随 zpa 的变化（频谱空间里的相干性地形图）",
+      "ttl_s": 2592000,
+      "requires": [
+        "zpa_curve",
+        "t1_by_zpa"
+      ],
+      "when": {
+        "all_of": [
+          {
+            "evidence": "zpa_curve",
+            "ok": true
+          },
+          {
+            "evidence": "t1_by_zpa",
+            "ok": true
+          }
+        ]
+      },
+      "next_action": "复核：换点补测 T1，或看固定弛豫时间后的剩余 1 态布居",
+      "note": "地形图随时间漂，TTL 取 30 天"
+    }
+  },
+  "tunable_edges": [
+    {
+      "id": "tunable_unknown->zpa_mapped",
+      "kind": "forward",
+      "from": "tunable_unknown",
+      "to": "zpa_mapped",
+      "action": {
+        "fn": "sq.spectroscopy_auto",
+        "alternatives": [
+          "sq.pulsed_spec",
+          "sq.spectroscopy"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "zpa_curve"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "zpa_curve"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "扫 zpa 同时扫频率，得到 zpa↔f10 曲线；比单点 spectroscopy 慢但信息量大",
+      "semantic": "频率空间",
+      "trigger": "变频比特、曲线未知"
+    },
+    {
+      "id": "zpa_mapped--self--remap",
+      "kind": "self",
+      "from": "zpa_mapped",
+      "to": "zpa_mapped",
+      "action": {
+        "fn": "sq.spectroscopy_auto",
+        "alternatives": [
+          "sq.spectroscopy"
+        ],
+        "params_hint": {
+          "qubit": "$qubit"
+        }
+      },
+      "requires": [
+        "zpa_curve"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "zpa_curve"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "曲线复核（线圈/磁通漂移后重扫）",
+      "semantic": "频率空间",
+      "trigger": "曲线过期"
+    },
+    {
+      "id": "zpa_mapped->t1_mapped",
+      "kind": "forward",
+      "from": "zpa_mapped",
+      "to": "t1_mapped",
+      "action": {
+        "fn": "sq.t1",
+        "alternatives": [
+          "sq.ramsey_df"
+        ],
+        "params_hint": {
+          "qubit": "$qubit",
+          "zpa": "$zpa"
+        }
+      },
+      "requires": [
+        "t1_by_zpa"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "t1_by_zpa"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "沿曲线挑若干 zpa 各测一次 T1（必须显式传 zpa，否则 sq.t1 会跑二维慢扫描）",
+      "semantic": "相干",
+      "trigger": "曲线已知、想看相干地形"
+    },
+    {
+      "id": "t1_mapped--self--ret1",
+      "kind": "self",
+      "from": "t1_mapped",
+      "to": "t1_mapped",
+      "action": {
+        "fn": "sq.t1",
+        "alternatives": [
+          "sq.ramsey_df"
+        ],
+        "params_hint": {
+          "qubit": "$qubit",
+          "zpa": "$zpa"
+        }
+      },
+      "requires": [
+        "t1_by_zpa"
+      ],
+      "max_attempts": 2,
+      "guard": {
+        "evidence": [
+          "t1_by_zpa"
+        ],
+        "ttl_s": 2592000
+      },
+      "note": "补点/复核（换 zpa 再测一次）",
+      "semantic": "相干",
+      "trigger": "地形图过期"
+    }
+  ],
+  "gates": {
+    "PRE": {
+      "id": "GATE-PRE",
+      "description": "前置状态没到位：目标动作所在边的 from 态 ≠ 当前状态",
+      "on_violation": "block",
+      "report": [
+        "current_state",
+        "required_state",
+        "missing_evidence"
+      ]
+    },
+    "VER": {
+      "id": "GATE-VER",
+      "description": "判据版本对不上：动作期望的 criteria_version ≠ config/lab_criteria.json 当前 version",
+      "on_version_mismatch": "block",
+      "rerun_criteria_version": null,
+      "note": "on_version_mismatch 改为 rerun 时，命中后自动按当前判据重判一次再放行；默认 block（要求重判）"
+    },
+    "TTL": {
+      "id": "GATE-TTL",
+      "description": "状态已过期：now > expires_at（expires_at 由所处状态的 ttl_s 推出）",
+      "on_violation": "block",
+      "recovery": "重判状态（读当前台账）后放行"
+    }
+  },
+  "action_semantics": {
+    "_doc": "动作的写语义：决定 Router G4「这条动作的 accept 要不要写授权」。read=只测不写（免授权）；write=把拟合结果写回比特寄存器（要 allow_set_params）；execute=只下发不改参数（要 allow_execute）；未登记的动作落 default_kind（保守，任一闸门打开才放行）。",
+    "default_kind": "unknown",
+    "kinds": {
+      "read": {
+        "description": "纯测量，不改比特寄存器 / 脉幅",
+        "needs_any": []
+      },
+      "write": {
+        "description": "会把拟合结果写回比特寄存器（频率 / 脉幅）",
+        "needs_any": [
+          "allow_set_params"
+        ]
+      },
+      "execute": {
+        "description": "只下发执行、不改参数",
+        "needs_any": [
+          "allow_execute"
+        ]
+      },
+      "unknown": {
+        "description": "未登记的动作，保守处理",
+        "needs_any": [
+          "allow_execute",
+          "allow_set_params"
+        ]
+      }
+    },
+    "fns": {
+      "sq.iqraw": "read",
+      "sq.t1": "read",
+      "sq.ramsey_df": "read",
+      "sq.ramsey": "read",
+      "sq.xeb": "read",
+      "sq.s21": "read",
+      "sq.spectroscopy": "write",
+      "sq.spectroscopy_iq": "write",
+      "sq.pidf": "write",
+      "sq.piamp": "write",
+      "sq.time_rabi": "write",
+      "sq.rabi": "write",
+      "sq.set_pi": "write",
+      "sq.drag_calibrate": "write",
+      "sq.allxy": "read",
+      "sq.pulse_shape": "read",
+      "sq.single_shot": "read",
+      "sq.s21_dis": "read",
+      "sq.pulsed_spec": "read",
+      "sq.spectroscopy_auto": "write",
+      "cz.initialize_gate": "write",
+      "cz.find_zpa_c_half_cycle": "write",
+      "cz.find_zpa_q": "write",
+      "cz.sweep_sq_phase": "write",
+      "cz.swap11to20_sq_phase": "write",
+      "cz.gate_time_m": "write",
+      "cz.zpa_q_czecho": "write",
+      "cz.zpa_c_czecho": "write",
+      "cz.tune": "write",
+      "cz.interaction": "read",
+      "cz.swap11to20": "read",
+      "cz.sq_phase_xeb": "read",
+      "cz.run_xeb": "read",
+      "cz.dcz": "write"
+    }
+  },
+  "templates": [],
+  "_templates_doc": "模板库（P3 落地）：每条模板 = 动作 + 参数 + 适用边 + 成功率估计 + 晋退状态，形态见设计稿 §9.1。P3 之前为空数组。"
+}

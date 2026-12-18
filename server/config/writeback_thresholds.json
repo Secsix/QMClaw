@@ -1,0 +1,67 @@
+{
+  "_doc": "A3 写后回退阈值按参数类型分档（t20）。绝对偏移单位与参数一致（频率 MHz）；relative=相对写前的最大恶化比例；abs_then_rel/rel_then_abs 表示两者取先触发者（OR）。never_rollback / report_only 前缀永不回滚（只报告）。无法归类到任何档位时用 default（相对 20%）并在判定结果标 threshold_source=default。本机差异复制为 writeback_thresholds.local.json（不入库），深合并覆盖本文件。文件缺失/损坏时代码回落到同名内置默认值并 fail-closed。",
+  "_version": 1,
+  "default": {
+    "relative": 0.2,
+    "_comment": "未知参数回落：相对写前恶化超过 20% 判变坏"
+  },
+  "tiers": [
+    {
+      "name": "frequency_flux",
+      "description": "频率/flux：绝对偏移 0.5 MHz 或相对 1%，取先触发者",
+      "prefixes": [
+        "fread",
+        "f10",
+        "f21",
+        "freq",
+        "flux"
+      ],
+      "mode": "abs_then_rel",
+      "absolute": 0.5,
+      "relative": 0.01,
+      "unit": "MHz"
+    },
+    {
+      "name": "amplitude_pipulse",
+      "description": "幅值/PiPulse：相对 10%",
+      "prefixes": [
+        "amp",
+        "PiGate.amp",
+        "PiHalf.amp",
+        "ReadIn.power"
+      ],
+      "mode": "relative",
+      "relative": 0.1
+    },
+    {
+      "name": "t1_t2",
+      "description": "T1/T2：相对 20%",
+      "prefixes": [
+        "t1",
+        "T1",
+        "t2",
+        "T2"
+      ],
+      "mode": "relative",
+      "relative": 0.2
+    },
+    {
+      "name": "readout_alpha",
+      "description": "readout/alpha：相对 10%",
+      "prefixes": [
+        "alpha",
+        "PiGate.alpha",
+        "PiHalf.alpha",
+        "readout"
+      ],
+      "mode": "relative",
+      "relative": 0.1
+    }
+  ],
+  "never_rollback": [
+    "discriminator."
+  ],
+  "report_only": [
+    "timing."
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "mode": {
+    "use_microservices": true
+  },
+  "services": {
+    "llm": {
+      "host": "localhost",
+      "port": 3006,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/llm_service/server.py",
+      "description": "LLM 推理服务 - 支持 MiniMax/OpenAI/DeepSeek"
+    },
+    "quantum": {
+      "host": "localhost",
+      "port": 3003,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/quantum_service/server.py",
+      "description": "测控执行服务 - LabRAD 连接、实验执行"
+    },
+    "analysis": {
+      "host": "localhost",
+      "port": 3004,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/analysis_service/server.py",
+      "description": "数据分析服务 - DataLab、绘图、统计"
+    },
+    "agent": {
+      "host": "localhost",
+      "port": 3005,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/agent_service/server.py",
+      "description": "Agent 服务 - QuantumAgent、ReAct 推理"
+    },
+    "image": {
+      "host": "localhost",
+      "port": 3007,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/image_service/server.py",
+      "description": "图像服务 - PyTorch/ONNX 推理"
+    },
+    "workflow": {
+      "host": "localhost",
+      "port": 3008,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/workflow_service/server.py",
+      "description": "工作流服务 - 节点调度、依赖解析"
+    },
+    "task_queue": {
+      "host": "localhost",
+      "port": 3009,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/task_queue/server.py",
+      "description": "任务队列服务 - 任务调度、重试"
+    },
+    "qca": {
+      "host": "localhost",
+      "port": 3011,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/qca_service/server.py",
+      "description": "QCA 服务 - 量子校准智能体"
+    },
+    "hermes": {
+      "host": "localhost",
+      "port": 3012,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/hermes_service/server.py",
+      "description": "Hermes Agent 服务 - AI 对话、工具调用、ReAct 推理"
+    },
+    "lqcs_gateway": {
+      "host": "localhost",
+      "port": 3013,
+      "health_path": "/health",
+      "enabled": true,
+      "script": "services/lqcs_gateway/server.py",
+      "description": "测控栈接管网关 - 厂商栈启停/微波源遥控/registry管理/历史数据直读（须用 lqcs conda 解释器运行）",
+      "external_python": true,
+      "_external_python_doc": "true = start_all_services.py 不得用主解释器拉起；由人用 _local/startup/start-lqcs-gateway.ps1 在 lqcs conda 环境单独启动。健康检查仍探测 :3013。"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "_doc": "芯片能力档案：决定状态图里哪些 scope 启用、哪些边存在。没有这个文件时全部 scope 按结构表启用（老部署行为不变）。capabilities 是能力标签，scopes 里的 enabled 是人工覆盖（优先于能力推导），edge_overrides 用来对单条边裁掉或打补丁。",
+  "version": 1,
+  "updated": "2026-11-26",
+  "chip": {
+    "name": "EXAMPLE-CHIP",
+    "qubits": 12,
+    "note": "示例芯片（占位）：比特数与能力标签见 capabilities；实际取值由本机配置覆盖。"
+  },
+  "capabilities": [
+    "tunable",
+    "drag_required",
+    "coupler",
+    "readout"
+  ],
+  "scopes": {},
+  "edge_overrides": {},
+  "criteria_overrides": {}
+}

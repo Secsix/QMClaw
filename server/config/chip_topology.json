@@ -1,0 +1,11 @@
+{
+  "_comment": "四芯片拓扑人工校正。只在展示层覆盖 registry 推导结果，不修改 live registry。键名必须用 qubits / remove_qubits / edges / cols / rows / label；写成 add / remove 之类会静默无效（chip_registry.py:290-362 只认这几个键）。",
+  "chips": [
+    {
+      "family": "example",
+      "remove_qubits": [
+        "<QUBIT_ID>"
+      ]
+    }
+  ]
+}

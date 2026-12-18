@@ -1,0 +1,36 @@
+{
+  "_note": "G3 预授权白名单（人维护，agent 不改）。G3 模板库无可用写法时，只有命中这里登记的 fn+边、且当轮仍在 allowed_actions/allowed_edges 内，--step --auto-allowlist 才允许自动选；白名单外、越界、G0/G4/闸门拦截一律停下交人。白名单绝不构成越权提权。",
+  "enabled": true,
+  "entries": [
+    {
+      "fn": "sq.spectroscopy",
+      "edges": [
+        "unknown->freq_locked"
+      ]
+    },
+    {
+      "fn": "sq.piamp",
+      "edges": [
+        "freq_locked->amp_calibrated"
+      ]
+    },
+    {
+      "fn": "sq.iqraw",
+      "edges": [
+        "amp_calibrated->state_discriminated"
+      ]
+    },
+    {
+      "fn": "sq.t1",
+      "edges": [
+        "state_discriminated->coherence_measured"
+      ]
+    },
+    {
+      "fn": "sq.xeb",
+      "edges": [
+        "coherence_measured->characterized"
+      ]
+    }
+  ]
+}

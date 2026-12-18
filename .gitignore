@@ -1,0 +1,508 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+images/train/bad/*.png
+*.pth
+images/train/bad/*.png
+images/train/good/*.png
+*.bat
+
+cache/
+*.db*
+# Build output
+web/.next/
+# Next dev 误跑 npm run build 后留下的 stale 构建备份（生产构建副本）
+web/.next.stale-*/
+
+server/dist/
+server/data/
+server/logs/
+web/public/plots/
+qwf_out/
+server/config/memory/
+.Codex/
+build/
+dist/
+offline_data/
+server/config/qubitclient.json
+
+# 设备画像：含真机标定值（各比特 f10/f21、DAC/ADC 通道、时序），属实验室数据，不外传。
+# 仓里只保留模板 server/config/device_profile.example.json。
+server/config/device_profile.json
+
+# Environment (secrets)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# QubitClient / NNScope 服务配置：内含实验室内网地址与 API Key，禁止外传
+# 客户端是按「当前工作目录」找 qubitclient.json 的，所以任何目录下都可能出现同名文件。
+# 这条不带斜杠的规则会匹配任意层级，别删。
+qubitclient.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Misc
+*.bak
+*.tmp
+.pytest_cache/
+
+# local-only upstream merge artifacts (mirror is a reusable cache - keep it)
+.upstream-mirror/
+.merge-scratch/
+.analysis/
+
+
+# 运行时残留（上游误提交的空文件，2026-10-08 融合时出库）
+auth.lock
+
+# 服务运行日志（start-services-quiet.ps1 写到这里；含 services-status.json 里的 PID）
+.runtime-logs/
+
+# lqcs_gateway 运行时生成的 actor 启动脚本（等价厂商 _run_dm/_ds/_uw.py，含本机绝对路径，不入库）
+server/services/lqcs_gateway/_vendor_stack/
+
+# 本地离线依赖（rapidocr-onnxruntime 等 OCR 运行时，约 200MB；由 tools/s21_photo_reader 使用）
+.pylibs/
+
+# 工具的本地测试产物（合成图与真值文件）
+tools/s21_photo_reader/_tmp_test/
+
+
+# ---------------------------------------------------------------------------
+# 未发表的 DSL 论文材料（2026-11-05 用户要求：近期不要误上传到 GitHub）
+#
+# 范围：DSL 设计/实验文档 + 实验与评测代码 + 实验产物。
+# 论文定稿、确认可以公开后，删掉这一段即可恢复跟踪；
+# 若只想临时提交其中某个文件，用 `git add -f <path>` 显式覆盖。
+# ---------------------------------------------------------------------------
+# 设计文档
+/docs/DSL_DESIGN.md
+/docs/DSL_EXPERIMENTS.md
+/docs/BACKEND_ADAPTERS.md
+
+# 实验与评测代码（规格库 / 渲染器 / 三层判定 / 离线排查 / LLM 回路 / 变异测试）
+# 2026-11-25：整个 docs/deploy_diff_tools/ 目录一次性诊断脚本整体出库（磁盘保留），
+# 改用目录级规则；仍在用的调参工具已移到 tools/iqraw_contrast_tune.py。
+/docs/deploy_diff_tools/
+
+# 实验产物（CI 报告、LLM 轨迹 JSONL、汇总与分析表）
+/docs/reports/dsl_ci_*.json
+/docs/reports/exp2_*
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-06：一次性的探针/扫描脚本与运行产物，不进版本库
+# ---------------------------------------------------------------------------
+/_p3_e2e_tasks/
+/calib_metrics_*.json
+/_probe_*/
+/_q4_*/
+/_q7_*/
+# 同前缀的一次性脚本（不是目录）
+/_probe_*.py
+/_q4_*.py
+/_q7_*.py
+/_dsl_runs.py
+/_p1_diff_out.txt
+# lint 反例夹具：故意写坏的文件，不能进版本库（会被 lint 回归扫到）
+/_lint_fixtures/
+/_chk_*.py
+/_ds_*.py
+/_hl.py
+/_iq_diag.py
+/_fread_sweep.py
+/_lane_*.py
+/_lane_snap.json
+/_run_*.py
+/_tally_ds.py
+*.bak-*
+/bak/
+/tmp/
+/cache/
+/logs/
+/sessions/
+/memories/
+/memory/
+# 例外：memory/MEMORY.md 是给 agent 看的显示规范（小、常量），保持入库
+!/memory/MEMORY.md
+/audio_cache/
+/image_cache/
+# 本机一次性产物目录（根级）
+/pairing/
+/hooks/
+/cron/
+# 旧代码与历史脚本（2026-11-24 随仓库重整整体出库；磁盘保留）
+# 2026-11-25：历史目录已整体归档到 _local/legacy/，下面这条只作旧机器兜底
+/legacy/
+# skills/ 下的技能包整体入库；但顶层只保留 README.md 索引，
+# 未在 skills/ 下的散落文件不入库（防止临时草稿被误提交）
+/skills/*
+!/skills/README.md
+!/skills/*/
+/state.db*
+/.tmp_*/
+/.deploy-logs/
+/.dsh-orders/
+# ── 2026-11-24：上游 OpenQWF（QWF DSL 真源）改为 submodule ─────────────────
+# vendor/OpenQWF 是 submodule（见 .gitmodules），指向私有仓 Secsix/OpenQWF。
+# 本仓**不再**保存它的逐字副本：指针（commit）由 gitlink 记录，
+# 内容由上游仓自己管。取代码用：
+#     git submodule update --init --recursive vendor/OpenQWF
+# 更新指针用：python tools/sync_openqwf.py --update
+# 注意：submodule 内部的文件不受本仓 .gitignore 约束（由上游自己的 .gitignore 管）。
+/vendor/*
+!/vendor/OpenQWF/
+/_qp*/
+
+# 2026-11-20 目录整理：
+#   根目录 49 个自检脚本统一收进 checks/（不再散落在根目录）
+#   旧代码收进 legacy/，实验与数据收进 experiments/
+#   下面“根目录检查脚本白名单”只对历史分支有效，新脚本一律放 checks/。
+
+# ---------------------------------------------------------------------------
+# 2026-11-06：服务运行时产物
+# ---------------------------------------------------------------------------
+# task_queue 账本默认落盘目录（每个 task 一个 json）
+/server/config/tasks/
+# 仓库根 config/tasks/：Hermes HERMES_HOME=仓库根 时 task_queue 的运行时账本
+/config/tasks/
+# Next.js 增量编译缓存
+/web/tsconfig.tsbuildinfo
+# 寄存器快照（本机状态，不是源码）
+/reg_snapshots/
+/t1_fit_q5lu8.png
+# 自检脚本统一落盘目录（运行时产物）
+# 2026-11-25：已改到 _local/artifacts/checks/，下面这条只作旧机器兜底
+/_checks/
+
+# task_queue 账本实际落盘目录（自检 e2e 会生成）
+/server/services/task_queue/data/tasks/
+
+# ---------------------------------------------------------------------------
+# 2026-11-09：一次性排查脚本与产物（<QUBIT_ID> / ld3 死因排查系列，不入库）
+# ---------------------------------------------------------------------------
+/_ld3_*.py
+/_ld3_*.json
+/_ld3_*.md
+/_ld3_*.png
+/_ld3_s21zpa2d/
+/_ld3_s21zpa2d_repro/
+/_q7ld3_*.py
+/_q7ld3_*.json
+/_q7ld3_*.npy
+/_q7ld3_*.csv
+/_q7ld3_*.png
+/_q7ld3_*.svg
+/_q7ld3_s21zpa2d/
+/_q4ld3_*.py
+/_q4ld3_*.json
+/_t_*.py
+/_contrast_*.py
+/_contrast_*.json
+/_dv_*.py
+/_dv_*.txt
+/_scan_df.qwf
+/_sweep_code.py
+/_checks_run.log
+
+# ---------------------------------------------------------------------------
+# 2026-11-11：版本库治理（GitHub 只留关键代码 + 运维/适配文档）
+# 说明：被忽略的已跟踪文件已用 `git rm --cached` 出库，本地文件仍在。
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 2026-11-24：一次性里程碑自检出库（阶段自检只留本机，不进 GitHub）
+# 阶段自检脚本（_phase2 ~ _phase18 等）是开发期的一次性里程碑证据，
+# 已用 `git rm --cached` 出库；本地文件仍在，可随时跑。
+# 2026-11-25 目录整理：这些一次性脚本统一归档到 `_local/scripts/checks/`。
+# 长期有效的守卫脚本仍入库：_syntax_check.py / _docs_paths_check.py /
+# _service_groups_check.py / _web_proxy_check.py / _p1* / _p2* / _p3_check.py 等。
+# ---------------------------------------------------------------------------
+/checks/_phase[0-9]*_check.py
+/checks/_p1_diff.py
+/checks/_tq_test_server.py
+/checks/_wf_test_server.py
+
+# 根目录一次性排查脚本（脚本族已整体收进 checks/；根目录只留产物）
+# 说明：2026-11-24 重整后检查脚本全在 checks/ 下，这里不再需要根级白名单。
+/_*.py
+
+# 根目录一次性产物的数据文件
+/_*.json
+/_*.txt
+/_*.csv
+/_*.npy
+/_*.png
+/_*.svg
+/_*.log
+
+# 一次性标定/实验产物（46 MB 级）
+/q7ld3_*
+/自动化单比特标定/out/
+/自动化单比特标定/model.json
+/wfstatus.json
+/_task_data/
+/_progress_append.md
+/nul
+/docs/reports/
+
+# 根目录一次性实验 .qwf（产品范例在 qwf_scripts/examples/，不受影响）
+/*.qwf
+
+# 文档口径（2026-11-24 用户决定）：GitHub 上只保留**精简版**——
+# docs/ 里只跟踪「对外可用/运维」类文档（OPERATIONS、DEPLOY_*、REAL_MACHINE、
+# REPO_LAYOUT、RUNTIME_DEPS、OPENQWF_SYNC、ADAPTER_GUIDE、DEMO_NO_LQCS、QWF_NODES、
+# qiskit_backend、用户手册与架构介绍）；
+# **设计/计划/过程类文档一律只留在本地**，见下方「私有设计文档」小节。
+# 未发表的 DSL 论文材料已在上文「未发表的 DSL 论文材料」小节单独忽略，不受影响。
+
+# memsearch 运行数据（本地状态，不入库）
+/.memsearch/
+
+# ---------------------------------------------------------------------------
+# 2026-11-24：私有设计文档 + 本地产物（GitHub 只放精简版）
+# 目标：设计文档只留在本地；推上 GitHub 的版本是精简的运维/使用面。
+# 出库方式：`git rm --cached <path>`（本地文件保留），并在本文件登记忽略规则，
+#           防止以后 `git add -A` 又把设计文档捞回去。
+# 临时需要提交其中某篇时用 `git add -f <path>` 显式覆盖。
+# 历史不动：老提交里的文档仍可翻出（用户 2026-11-24 决定：不重写历史）。
+# ---------------------------------------------------------------------------
+
+# --- 私有设计文档（docs/）---
+# 架构路线图 / 状态机设计 / 单比特自动标定设计
+/docs/*DESIGN*.md
+/docs/*ROADMAP*.md
+# 各类方案与计划（含 proofread / review 副本）
+/docs/*PLAN*.md
+/docs/*_REVIEW.md
+/docs/*_PROOFREAD.md
+# 待办与进度总表（内部管理用）
+/docs/TODO_*.md
+/docs/BACKLOG.md
+# 上游融合过程材料
+/docs/UPSTREAM_*.md
+/docs/SYNC_20261111_MERGE_PLAN.md
+/docs/GIT_HISTORY.md
+# 改动清单 / 需求稿 / 导师对齐纪要
+/docs/CHANGES_VS_SOURCE.md
+/docs/QUBIT_HEALTH_REPORT_REQ.md
+/docs/对齐-进度与待确认.md
+# 融合验证目录里的「合并内容预览 / 归档核查」快照
+/docs/merge_verify_tools/ARCHIVE_CHECK.md
+/docs/merge_verify_tools/MERGED_CONTENT_PREVIEW.md
+
+# --- 本机专属区（2026-11-25 目录整理）---
+# 私有设计文档、一次性脚本、历史资产、过程产物、运行时状态统一收进 _local/，
+# 整个目录不入库（对外只保留精简版）。
+# 布局：_local/docs（私有设计文档） _local/scripts（一次性脚本）
+#      _local/legacy（旧代码资产） _local/artifacts（过程产物）
+#      _local/startup（本机启动脚本）
+/_local/
+
+# 本机临时状态目录（导出中间产物）
+/.tmp_state_pptx/
+
+# --- 本机实验产物与运行数据 ---
+# 真机体检报告（内含 <PATH> 数据源路径与实测验活数据）
+/experiments/reports/
+# S21 读数照片 / 比特指派表 / 分析笔记（实验室内部数据）
+/experiments/s21_image/*.png
+/experiments/s21_image/*.csv
+/experiments/s21_image/*.md
+/experiments/t1_fit_*.png
+# qca_service 运行期索引库（可再生）
+/server/services/qca_service/data/
+# 本机启动备忘（内含本机绝对路径，与 start-qmclaw.cmd 重复）
+/启动命令.txt
+
+# --- DSL 论文实验（BE2）产物与工作区：本地私有 ---
+# 2026-11-25：已归档到 _local/artifacts/，下面两条只作旧机器兜底
+/be2_results/
+/be2_work/
+
+
+# --- 本机部署记录（含本机绝对路径、conda 环境清单、权限排障；仅本地）---
+/docs/DEPLOY_LOCAL.md
+
+# --- 本机覆盖配置（覆盖被跟踪的 config/*.json；实验室标识与本机路径不入库）---
+/server/config/*.local.json
+
+# --- 通用防护（2026-11-24）：常见的本地产物 / 凭据 / 打包物 ---
+# Python 构建与缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+# 测试 / 类型 / 覆盖率缓存
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+# 编辑器与合并残留
+*.orig
+*.rej
+*.bak
+*.swp
+*~
+.idea/
+.vscode/
+# 打包物
+*.zip
+*.tar.gz
+*.tgz
+*.7z
+# 私钥与证书
+*.pem
+*.key
+*.p12
+*.pfx
+# 凭据与进程产物
+credentials.json
+secrets.json
+*.pid
+nohup.out
+.terraform/
+
+# ---------------------------------------------------------------------------
+# 2026-11-24：仓库结构重整后**整体出库**的一次性 / 历史资产（磁盘保留）
+# 出库方式：`git rm --cached <path>`；本文件登记忽略规则，防止 `git add -A` 再捞回来。
+# 需要临时提交其中某个时用 `git add -f <path>` 显式覆盖。
+# ---------------------------------------------------------------------------
+
+# --- 上游合并的一次性验证工具（2026-10 融合过程产物）---
+/docs/merge_verify_tools/
+
+# --- docs/deploy_diff_tools/ 整目录出库（2026-11-25）---
+# 一次性部署差异诊断脚本 + 绑定旧机器绝对路径的校验脚本，全部过程产物。
+# 目录级规则见上方「实验与评测代码」段；其中唯一仍在用的调参工具已移到 tools/。
+/docs/deploy_diff_tools/
+
+# --- 2026-11-25 出库：部署差异报告与一次性自检脚本 ---
+# 部署差异报告（对比另一台机器的 deploy 目录，过程材料）
+/docs/DEPLOY_DIFF.md
+# 阶段 0 离线治理自检（功能与 _service_groups_check / _web_proxy_check 重叠）
+/checks/_governance_check.py
+# 回放回归 CLI（依赖真机 fixture 目录，本机脚本）
+/checks/_replay_regression.py
+# 规格 .qwf 批量生成器（写死本机输出目录与 session 名）
+/checks/_gen_spec_qwfs.py
+
+# --- 根级本机脚本（含本机绝对路径或零引用，不适合对外）---
+/SOUL.md
+/demo_hermes_verify.py
+/demo_quickstart.py
+/mcp_tools_new.py
+/deploy-local.cmd
+/deploy-local.ps1
+/start-qmclaw.cmd
+/start-qmclaw.ps1
+
+# --- 本地 agent 进度记录（不入库；对外只留 AGENTS.md 约定）---
+/.Codex/
+
+# ---------------------------------------------------------------------------
+# 2026-11-25：抗污染（过程产物 / 临时脚本 / 一次性中间物）
+# 约定见 AGENTS.md「仓库卫生约定」。目标是让 GitHub 上的版本保持精简：
+# 只有可复用的代码、对外可用文档与配置进库；过程产物一律留在本地。
+# ---------------------------------------------------------------------------
+
+# --- 根级临时脚本（批量编辑 / 一次性探查用，用完即删）---
+/_tmp_*.py
+/_scratch_*.py
+/_dump*.txt
+/_edit_*.py
+/_c*_edit*.py
+
+# --- 本地过程产物（自检归档、日志、缓存）---
+/_checks/
+/_checks_run.log
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+*.log
+
+# --- 编辑器与系统临时物 ---
+*.swp
+*.swo
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# DSH 项目级技能目录：里面是指向 skills/ 的联接（junction/symlink），
+# 属于本机路径，不入库；技能本体在 skills/ 下
+/.dsh/
+
+# --- 一次性服务重启脚本：本机工具，不入库（2026-12-02）---
+/server/.restart_workflow.py
+
+# --- 单比特自动标定：整包出库到本机历史归档（2026-11-27）---
+# 流程脚本与现场数据只留在本机 _local/legacy/；口径已下沉到服务端
+# server/services/analysis_service/calibration_metrics.py，门限真源是
+# server/config/lab_criteria.json 的 calibration_gates 段。
+/tools/single_qubit_auto_calibration/
+/experiments/自动化单比特标定/
+
+# 本机：旧目录结构与临时解压区（服务停机后由人删除 / 可随时清理）
+/Agentic Workflow/
+/_tmp_zip/
+
+# --- 多智能体协作状态与本机计划任务（2026-12-08，不入库）---
+/.agent-teams/
+/nightly_calib_task.cmd
+
+# ---------------------------------------------------------------------------
+# 2026-12-18：.gitignore 收敛（公开仓口径：密钥 / 内部地址 / 个人路径从严）
+# 背景：t1/t2 盘点发现下列「本机产物 / 本机数据 / 本机配置」在磁盘上存在，
+# 但当时没有对应的忽略规则，`git add -A` 有可能把它们重新捞进公开仓。
+# 本节只登记规则，不动任何已跟踪文件；磁盘文件一律保留。
+# ---------------------------------------------------------------------------
+
+# --- 运行时临时目录（根级与子目录都可能出现 tmp* 随机名目录）---
+tmp*/
+**/tmp*/
+
+# --- 本地 Python 轮子（lqms 等私有包只在本机以 .whl 形式存在）---
+*.whl
+
+# --- 本机覆盖配置：全仓任意层级的 *.local.json 都不入库 ---
+# （/server/config/*.local.json 是上面的特例；这一条是全仓泛化版）
+*.local.json
+
+# --- 真机 / 实验数据文件（hdf5 / npy / parquet 快照）---
+*.hdf5
+*.npy
+*.parquet
+
+# --- 仓库根运行时目录（Hermes HERMES_HOME=仓库根，见 AGENTS.md「本机目录布局」）---
+# 这些目录留在仓库根供运行时使用，不许移动，也不许入库
+# （/config/tasks/ 已有特例规则；这里补的是整个根级目录）。
+/config/
+/models/
+/images/

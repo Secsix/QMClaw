@@ -1,0 +1,335 @@
+{
+  "_doc": "参数回写方案 C：指标/数据集 → 候选寄存器键映射、质量门限、timing/discriminator 独立边界。开发期仅 <QUBIT_ID>；allow_set_params 写闸门由用户控制，agent 不碰。本机差异复制为 registry_writeback_map.local.json（不入库）。",
+  "_version": 1,
+  "allowed_qubits": [
+    "<QUBIT_ID>"
+  ],
+  "defaults": {
+    "contrast_min": 0.7,
+    "t1_min_us": 20.0,
+    "r2_min": 0.9,
+    "delta_fraction_of_bound": 0.5
+  },
+  "dataset_rules": [
+    {
+      "experiment": "s21",
+      "source_kind": "dataset",
+      "params": [
+        "fread"
+      ],
+      "metric": "peak_freq",
+      "metric_unit": "GHz",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "experiment": "power2d",
+      "source_kind": "dataset",
+      "params": [
+        "ReadIn.power"
+      ],
+      "metric": "optimal_power",
+      "metric_unit": "dBm",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "experiment": "spectroscopy",
+      "source_kind": "dataset",
+      "params": [
+        "f10",
+        "f21"
+      ],
+      "metric": "peak_freq",
+      "metric_unit": "GHz",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "experiment": "pidf",
+      "source_kind": "dataset",
+      "params": [
+        "f10",
+        "f21"
+      ],
+      "metric": "peak_freq",
+      "metric_unit": "GHz",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "experiment": "ramsey_df",
+      "source_kind": "dataset",
+      "params": [
+        "f10",
+        "f21"
+      ],
+      "metric": "peak_freq",
+      "metric_unit": "GHz",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "experiment": "iqraw",
+      "source_kind": "dataset",
+      "params": [
+        "discriminator.center0",
+        "discriminator.center1",
+        "discriminator.radius0",
+        "discriminator.method"
+      ],
+      "metric": "centers",
+      "metric_unit": "iq",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "experiment": "piamp",
+      "source_kind": "dataset",
+      "params": [
+        "PiGate.amp",
+        "PiHalf.amp"
+      ],
+      "metric": "pi_amp",
+      "metric_unit": "a.u.",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "experiment": "set_pi",
+      "source_kind": "dataset",
+      "params": [
+        "PiGate.amp",
+        "PiGate.alpha",
+        "PiHalf.amp",
+        "PiHalf.alpha"
+      ],
+      "metric": "pi_amp",
+      "metric_unit": "a.u.",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "experiment": "timing_xyz",
+      "source_kind": "dataset",
+      "params": [
+        "timing.xy",
+        "timing.z"
+      ],
+      "metric": "delay_ns",
+      "metric_unit": "ns",
+      "quality": {
+        "r2_min": 0.9
+      }
+    }
+  ],
+  "metric_rules": [
+    {
+      "measure": "s21",
+      "param": "fread",
+      "metric_key": "fread",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "power2d",
+      "param": "ReadIn.power",
+      "metric_key": "readin_power",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "spectroscopy",
+      "param": "f10",
+      "metric_key": "f10",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "spectroscopy",
+      "param": "f21",
+      "metric_key": "f21",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "pidf",
+      "param": "f10",
+      "metric_key": "f10",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "pidf",
+      "param": "f21",
+      "metric_key": "f21",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "ramsey_df",
+      "param": "f10",
+      "metric_key": "f10",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "ramsey_df",
+      "param": "f21",
+      "metric_key": "f21",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "iqraw",
+      "param": "discriminator.center0",
+      "metric_key": "discriminator.center0",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "iqraw",
+      "param": "discriminator.center1",
+      "metric_key": "discriminator.center1",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "iqraw",
+      "param": "discriminator.radius0",
+      "metric_key": "discriminator.radius0",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "iqraw",
+      "param": "discriminator.method",
+      "metric_key": "discriminator.method",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "piamp",
+      "param": "PiGate.amp",
+      "metric_key": "PiGate.amp",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "piamp",
+      "param": "PiHalf.amp",
+      "metric_key": "PiHalf.amp",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "set_pi",
+      "param": "PiGate.amp",
+      "metric_key": "PiGate.amp",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "set_pi",
+      "param": "PiGate.alpha",
+      "metric_key": "PiGate.alpha",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "set_pi",
+      "param": "PiHalf.amp",
+      "metric_key": "PiHalf.amp",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "set_pi",
+      "param": "PiHalf.alpha",
+      "metric_key": "PiHalf.alpha",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "contrast_min": 0.7
+      }
+    },
+    {
+      "measure": "timing_xyz",
+      "param": "timing.xy",
+      "metric_key": "timing.xy",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    },
+    {
+      "measure": "timing_xyz",
+      "param": "timing.z",
+      "metric_key": "timing.z",
+      "source_kind": "fit_metrics",
+      "quality": {
+        "r2_min": 0.9
+      }
+    }
+  ],
+  "extra_bounds": {
+    "_doc": "timing.*/discriminator.* 不在 registry_bounds.json 的 13 键白名单；此表是方案 C 新增的显式边界，默认允许自动写（用户拍板），但仅当闸门开+质量门限/边界校验通过。",
+    "bounds": {
+      "timing.xy": 100.0,
+      "timing.z": 100.0,
+      "discriminator.center0": 2.0,
+      "discriminator.center1": 2.0,
+      "discriminator.radius0": 2.0,
+      "discriminator.method": 4.0
+    },
+    "units": {
+      "timing.xy": "ns",
+      "timing.z": "ns",
+      "discriminator.center0": "IQ a.u.",
+      "discriminator.center1": "IQ a.u.",
+      "discriminator.radius0": "IQ a.u.",
+      "discriminator.method": "enum index"
+    }
+  }
+}

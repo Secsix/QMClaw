@@ -1,0 +1,60 @@
+{
+  "_doc": "A1 参数回写分级治理策略（默认最保守 shadow：只判定不写）。三级：low=可自动写（需 mode=auto 且 allow_set_params 闸门开且证据通过）；critical=必须人工确认；forbidden=永不允许。未列入任何级别的键一律按 forbidden 处理（fail-closed）。allowed_qubits 限定本策略只覆盖约定测试比特，不扩大到其它比特。本机差异复制为 writeback_policy.local.json（不入库），深合并覆盖本文件。判据 criteria 为占位阈值，供判定模块读取；本模块不实现厂商测控能力，也不改写闸门实现。",
+  "_version": 1,
+  "mode": "shadow",
+  "allowed_qubits": [
+    "<QUBIT_ID>"
+  ],
+  "levels": {
+    "low": {
+      "description": "可自动写：需 mode=auto 且 allow_set_params 闸门开且质量证据通过",
+      "keys": [
+        "fread",
+        "f10",
+        "f21",
+        "freq",
+        "amp",
+        "alpha",
+        "t1",
+        "ReadIn.power",
+        "PiGate.amp",
+        "PiHalf.amp",
+        "PiGate.alpha",
+        "PiHalf.alpha"
+      ],
+      "criteria": {
+        "r2_min": 0.9,
+        "contrast_min": 0.7
+      }
+    },
+    "critical": {
+      "description": "必须人工确认后才可写；即使 mode=auto 且闸门开也需显式确认",
+      "keys": [
+        "timing.xy",
+        "timing.z",
+        "discriminator.center0",
+        "discriminator.center1",
+        "discriminator.radius0",
+        "discriminator.method"
+      ],
+      "criteria": {
+        "r2_min": 0.9,
+        "contrast_min": 0.7
+      }
+    },
+    "forbidden": {
+      "description": "永不允许回写：派生键 / 系统与安全键，以及任何未列入 low/critical 的键",
+      "keys": [
+        "registry_version",
+        "calibration_epoch",
+        "system_state"
+      ],
+      "key_prefixes": [
+        "system.",
+        "security.",
+        "internal."
+      ],
+      "criteria": {}
+    }
+  }
+}
